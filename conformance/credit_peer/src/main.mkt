@@ -143,7 +143,17 @@ fn main() -> u8
     if !sent {
         return 4;
     }
-    let mut bytes = [0u8; 65519];
+    let code = receive_and_echo(&mut channel, &mut scratch_bytes(524288));
+    let closed = credit_session::close(&mut channel);
+    if code == 0 && !closed {
+        return 8;
+    }
+    code
+}
+
+fn receive_and_echo(channel: &mut credit_session::Channel, bytes: &mut [u8]) -> u8
+    uses io
+{
     let read = credit_session::receive(&mut channel, &mut bytes);
     let item = match read {
         Some(v) => v,
@@ -151,7 +161,7 @@ fn main() -> u8
             return 5;
         }
     };
-    if item.class != 4 || item.used != 65519 {
+    if item.class != 4 || item.used != 524288 {
         return 6;
     }
     let mut at: usize = 0;
@@ -163,6 +173,13 @@ fn main() -> u8
         }
         at += 1;
     }
-    let ok = credit_session::close(&mut channel);
-    if ok { 0 } else { 8 }
+    let echoed = credit_session::send(&mut channel, 4, &bytes, item.used);
+    if !echoed {
+        return 8;
+    }
+    let ack = credit_session::receive(&mut channel, &mut bytes);
+    match ack {
+        Some(d) => { if d.class == 4 && d.used == 1 && bytes[0] == 33 { 0 } else { 9 } }
+        None => 9,
+    }
 }

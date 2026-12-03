@@ -1,39 +1,42 @@
 use credit_record::Header;
 
-const LIMIT: usize = 65519;
+// A maximum Sumeragi RS16 row is 256 KiB. The framed row, credit AEAD and
+// signed manifest all fit within one 512-KiB plaintext envelope.
+const LIMIT: usize = 524288;
+const SEALED: usize = 524304;
 const POOL_ID: [u8; 32] = [
-    162,
-    194,
-    245,
-    206,
-    79,
-    216,
-    209,
-    116,
-    54,
-    69,
-    54,
-    110,
-    247,
-    240,
-    111,
-    164,
-    231,
-    124,
-    6,
-    162,
-    142,
-    183,
-    11,
-    138,
-    140,
+    27,
+    87,
+    219,
+    28,
+    225,
+    212,
     62,
-    41,
-    175,
-    182,
-    228,
-    237,
-    241,
+    220,
+    22,
+    81,
+    47,
+    37,
+    192,
+    92,
+    63,
+    200,
+    112,
+    55,
+    35,
+    123,
+    159,
+    2,
+    199,
+    216,
+    203,
+    89,
+    6,
+    170,
+    118,
+    122,
+    63,
+    223,
 ];
 
 fn write_all(fd: i64, bytes: &[u8], used: usize) -> bool
@@ -98,6 +101,25 @@ fn aad(bytes: &[u8; 97]) -> [u8; 132] {
 fn write_record(fd: i64, key: &[u8; 32], header: &Header, plain: &[u8], used: usize) -> bool
     uses io
 {
+    if used == 0 {
+        let mut sealed = [0u8; 16];
+        let ok = seal_and_write(fd, &key, &header, &plain, used, &mut sealed);
+        return ok;
+    }
+    let ok = seal_and_write(fd, &key, &header, &plain, used, &mut scratch_bytes(SEALED));
+    ok
+}
+
+fn seal_and_write(
+    fd: i64,
+    key: &[u8; 32],
+    header: &Header,
+    plain: &[u8],
+    used: usize,
+    sealed: &mut [u8],
+) -> bool
+    uses io
+{
     if used > LIMIT
         || used > plain.len()
         || (header.kind == 2 && header.plaintext != used as u64)
@@ -112,7 +134,6 @@ fn write_record(fd: i64, key: &[u8; 32], header: &Header, plain: &[u8], used: us
     };
     let ad = aad(&bytes);
     let mut nonce = [0u8; 12];
-    let mut sealed = [0u8; 65535];
     let rand = os_random(&mut nonce, 12);
     if rand != 0 || nonce == [0u8; 12] {
         return false;
@@ -131,9 +152,9 @@ fn write_record(fd: i64, key: &[u8; 32], header: &Header, plain: &[u8], used: us
 fn local_offer() -> receive_credit::Offer {
     receive_credit::Offer {
         counts: [1u64; 6],
-        primary_bytes: [66099u64; 6],
-        private_bytes: [198297u64, 1743, 1743, 1743, 0, 0],
-        maximum: [65519u64; 6],
+        primary_bytes: [524868u64; 6],
+        private_bytes: [1574604u64, 1743, 1743, 1743, 0, 0],
+        maximum: [524288u64; 6],
         pool_identity: POOL_ID,
     }
 }
@@ -304,7 +325,8 @@ pub fn open(
         granted: [0u64; 6],
         pending_class: 0,
         pending_len: 0,
-        pending: [0u8; 65519],
+        pending: [0u8; 2048],
+        pending_file: -1,
         next_ping: 1,
         ping_refill: opened_at,
         ping_tokens: 2,
@@ -316,6 +338,10 @@ pub fn close(channel: &mut Channel) -> bool {
     channel.stream = -1;
     channel.key = [0u8; 32];
     channel.pending_len = 0;
+    if channel.pending_file >= 0 {
+        let closed = os_close(channel.pending_file);
+        channel.pending_file = -1;
+    }
     if fd < 0 {
         return true;
     }
@@ -345,13 +371,22 @@ pub fn send(channel: &mut Channel, class: u8, plain: &[u8], used: usize) -> bool
         let ignored = close(&mut channel);
         return false;
     }
-    let mut i: usize = 0;
-    while i < used
-        invariant i <= used
-        decreases used - i
-    {
-        channel.pending[i] = plain[i];
-        i += 1;
+    if used > channel.pending.len() {
+        let file = os_tempfile();
+        channel.pending_file = file;
+        if file < 0 || !write_all(file, &plain, used) {
+            let closed = close(&mut channel);
+            return false;
+        }
+    } else {
+        let mut i: usize = 0;
+        while i < used
+            invariant i <= used
+            decreases used - i
+        {
+            channel.pending[i] = plain[i];
+            i += 1;
+        }
     }
     channel.pending_class = class;
     channel.pending_len = used;
@@ -382,6 +417,27 @@ fn accepts(channel: &Channel, h: &Header) -> bool {
     if h.kind == 0 { channel.granted[i] == 0 } else { channel.granted[i] == h.plaintext }
 }
 
+fn send_spool(channel: &Channel, header: &Header, plain: &mut [u8]) -> bool
+    uses io
+{
+    let used = channel.pending_len;
+    if used > plain.len() {
+        return false;
+    }
+    let mut at: usize = 0;
+    while at < used
+        invariant at <= used
+        decreases used - at
+    {
+        let n = os_read_at(channel.pending_file, &mut plain, at, used - at, at);
+        if n <= 0 || n as usize > used - at {
+            return false;
+        }
+        at += n as usize;
+    }
+    write_record(channel.stream, &channel.key, &header, &plain, used)
+}
+
 fn on_control(channel: &mut Channel, h: &Header) -> bool
     uses io
 {
@@ -399,14 +455,26 @@ fn on_control(channel: &mut Channel, h: &Header) -> bool
             return false;
         }
         reply.kind = 2;
-        if !write_record(
-            channel.stream,
-            &channel.key,
-            &reply,
-            &channel.pending,
-            channel.pending_len,
-        ) {
-            return false;
+        if channel.pending_file >= 0 {
+            let sent = send_spool(&channel, &reply, &mut scratch_bytes(LIMIT));
+            if !sent {
+                return false;
+            }
+            let closed = os_close(channel.pending_file);
+            channel.pending_file = -1;
+            if closed != 0 {
+                return false;
+            }
+        } else {
+            if !write_record(
+                channel.stream,
+                &channel.key,
+                &reply,
+                &channel.pending,
+                channel.pending_len,
+            ) {
+                return false;
+            }
         }
         channel.pending_len = 0;
         channel.next_out[i] += 1;
@@ -443,6 +511,32 @@ fn on_control(channel: &mut Channel, h: &Header) -> bool
     write_record(channel.stream, &channel.key, &reply, &empty, 0)
 }
 
+fn open_record(
+    fd: i64,
+    key: &[u8; 32],
+    ad: &[u8; 132],
+    used: usize,
+    sealed: &mut [u8],
+    out: &mut [u8],
+) -> bool
+    uses io
+{
+    if used > LIMIT || used + 16 > sealed.len() || used > out.len() {
+        return false;
+    }
+    let mut nonce = [0u8; 12];
+    let read = read_all(fd, &mut nonce, 12);
+    if !read {
+        return false;
+    }
+    let read = read_all(fd, &mut sealed, used + 16);
+    if !read {
+        return false;
+    }
+    let n = os_chacha_open(&key, &nonce, &ad, ad.len(), &sealed, used + 16, &mut out);
+    n == used as i64
+}
+
 fn next_record(channel: &mut Channel, out: &mut [u8]) -> Option<Delivery>
     uses io
 {
@@ -469,20 +563,25 @@ fn next_record(channel: &mut Channel, out: &mut [u8]) -> Option<Delivery>
     if used > out.len() {
         return None;
     }
-    let mut nonce = [0u8; 12];
-    let mut sealed = [0u8; 65535];
-    let read = read_all(channel.stream, &mut nonce, 12);
-    if !read {
-        return None;
-    }
-    let read = read_all(channel.stream, &mut sealed, used + 16);
-    if !read {
-        return None;
-    }
     let ad = aad(&bytes);
-    let n = os_chacha_open(&channel.key, &nonce, &ad, ad.len(), &sealed, used + 16, &mut out);
-    if n != used as i64 {
-        return None;
+    if used == 0 {
+        let mut tag = [0u8; 16];
+        let valid = open_record(channel.stream, &channel.key, &ad, used, &mut tag, &mut out);
+        if !valid {
+            return None;
+        }
+    } else {
+        let valid = open_record(
+            channel.stream,
+            &channel.key,
+            &ad,
+            used,
+            &mut scratch_bytes(SEALED),
+            &mut out,
+        );
+        if !valid {
+            return None;
+        }
     }
     if h.kind == 2 {
         let i = h.class as usize;
@@ -532,7 +631,8 @@ pub fn inactive() -> Channel {
         granted: [0u64; 6],
         pending_class: 0,
         pending_len: 0,
-        pending: [0u8; 65519],
+        pending: [0u8; 2048],
+        pending_file: -1,
         next_ping: 1,
         ping_refill: 0,
         ping_tokens: 0,

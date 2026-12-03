@@ -100,9 +100,9 @@ fn main() {
         &ncore::to_bytes(&(
             1u8,
             [1u64; 6],
-            [66099u64; 6],
-            [198297u64, 1743, 1743, 1743, 0, 0],
-            [65519u64; 6],
+            [524868u64; 6],
+            [1574604u64, 1743, 1743, 1743, 0, 0],
+            [524288u64; 6],
         ))
         .unwrap(),
     );
@@ -208,7 +208,16 @@ fn run_peer(client: &std::path::Path, mode: &str) {
 
     // Re-encode a distinct canonical receiver offer with the real Rust type.
     let mut offer: FixtureOffer = ncore::decode_from_bytes(&local).unwrap();
-    assert_eq!(offer.maximum, [65519; 6]);
+    assert_eq!(offer.maximum, [524288; 6]);
+    let pool = ncore::to_bytes(&(
+        1u8,
+        offer.counts,
+        offer.primary_bytes,
+        offer.private_bytes,
+        offer.maximum,
+    ))
+    .unwrap();
+    assert_eq!(offer.pool_identity.as_slice(), Hash::new(&pool).as_ref());
     offer.pool_identity = [0x7b; 32];
     let remote = ncore::to_bytes(&offer).unwrap();
     let sent = c
@@ -231,7 +240,7 @@ fn run_peer(client: &std::path::Path, mode: &str) {
     read_record(&mut socket, &c, make(0, 4, outgoing, 1, 7), b"");
     match mode {
         "unsolicited" => emit_record(&mut socket, &c, make(2, 4, incoming, 1, 1), b"x", false),
-        "oversize" => emit_record(&mut socket, &c, make(0, 4, incoming, 1, 65520), b"", false),
+        "oversize" => emit_record(&mut socket, &c, make(0, 4, incoming, 1, 524289), b"", false),
         "foreign" => emit_record(&mut socket, &c, make(0, 4, outgoing, 1, 1), b"", false),
         "bad-tag" => emit_record(&mut socket, &c, make(0, 4, incoming, 1, 1), b"", true),
         "replayed" => {
@@ -256,18 +265,25 @@ fn run_peer(client: &std::path::Path, mode: &str) {
         "happy" => {
             emit_record(&mut socket, &c, make(3, 5, incoming, 1, 1), b"", false);
             read_record(&mut socket, &c, make(4, 5, incoming, 1, 1), b"");
-            emit_record(&mut socket, &c, make(0, 4, incoming, 1, 65519), b"", false);
-            read_record(&mut socket, &c, make(1, 4, incoming, 1, 65519), b"");
+            emit_record(&mut socket, &c, make(0, 4, incoming, 1, 524288), b"", false);
+            read_record(&mut socket, &c, make(1, 4, incoming, 1, 524288), b"");
             emit_record(&mut socket, &c, make(1, 4, outgoing, 1, 7), b"", false);
             read_record(&mut socket, &c, make(2, 4, outgoing, 1, 7), b"request");
-            let body: Vec<u8> = (0..65519).map(|i| (i % 251) as u8).collect();
+            let body: Vec<u8> = (0..524288).map(|i| (i % 251) as u8).collect();
             emit_record(
                 &mut socket,
                 &c,
-                make(2, 4, incoming, 1, 65519),
+                make(2, 4, incoming, 1, 524288),
                 &body,
                 false,
             );
+            // The peer echoes a full-capacity outgoing Data record after its grant.
+            read_record(&mut socket, &c, make(0, 4, outgoing, 2, 524288), b"");
+            emit_record(&mut socket, &c, make(1, 4, outgoing, 2, 524288), b"", false);
+            read_record(&mut socket, &c, make(2, 4, outgoing, 2, 524288), &body);
+            emit_record(&mut socket, &c, make(0, 4, incoming, 2, 1), b"", false);
+            read_record(&mut socket, &c, make(1, 4, incoming, 2, 1), b"");
+            emit_record(&mut socket, &c, make(2, 4, incoming, 2, 1), b"!", false);
         }
         _ => unreachable!(),
     }
