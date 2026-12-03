@@ -1,0 +1,290 @@
+use payload::Layout;
+
+// GeometryOfferV1 has one schema. Compute its digest once in the test
+// instead of hashing a constant type name for every record.
+const SCHEMA: [u8; 16] = [219, 80, 245, 103, 111, 192, 35, 28, 92, 200, 170, 244, 74, 158, 53, 242];
+const CLASS_CODES: [u8; 6] = [0, 1, 2, 3, 4, 5];
+// The native owner reserves a 512-byte record header, a 4-byte length
+// and up to 64 bytes of transport overhead for every message.
+const ENVELOPE: u64 = 512 + 4 + 64;
+
+fn admissible(offer: &Offer) -> bool {
+    let mut i: usize = 0;
+    while i < 6
+        invariant i <= 6
+        decreases 6 - i
+    {
+        let maximum = offer.maximum[i];
+        if maximum == 0
+            || maximum > 2147483643
+            || offer.counts[i] == 0
+            || offer.counts[i] > (u64::MAX >> 3) {
+            return false;
+        }
+        let charged = maximum + ENVELOPE;
+        if offer.primary_bytes[i] < charged {
+            return false;
+        }
+        if i == 0 && offer.private_bytes[i] < 3 * charged {
+            return false;
+        }
+        if i >= 4 && offer.private_bytes[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn write_limits(writer: &mut encoder::Writer, out: &mut [u8], values: [u64; 6]) {
+    let field = encoder::begin_field(&mut writer, &mut out);
+    let mut i: usize = 0;
+    while i < 6
+        invariant i <= 6
+        decreases 6 - i
+    {
+        let element = encoder::begin_field(&mut writer, &mut out);
+        encoder::write_word(&mut writer, &mut out, 8, values[i]);
+        encoder::finish_field(&mut writer, &mut out, element);
+        i += 1;
+    }
+    encoder::finish_field(&mut writer, &mut out, field);
+}
+
+pub fn encode(offer: &Offer) -> Option<[u8; 304]> {
+    if !admissible(&offer) {
+        return None;
+    }
+    // Header 40, two scalar fields 4, class codes 7, four arrays of 55,
+    // pool identity 33. Every field length occupies one compact byte.
+    let mut out = [0u8; 304];
+    let mut writer = encoder::start(Layout::Compact, 8);
+    let version = [1u8];
+    let flags = [2u8];
+    let classes = CLASS_CODES;
+    let identity = offer.pool_identity;
+    encoder::write_field(&mut writer, &mut out, &version);
+    encoder::write_field(&mut writer, &mut out, &flags);
+    encoder::write_field(&mut writer, &mut out, &classes);
+    write_limits(&mut writer, &mut out, offer.counts);
+    write_limits(&mut writer, &mut out, offer.primary_bytes);
+    write_limits(&mut writer, &mut out, offer.private_bytes);
+    write_limits(&mut writer, &mut out, offer.maximum);
+    encoder::write_field(&mut writer, &mut out, &identity);
+    let hash = SCHEMA;
+    let size = encoder::seal(&writer, &mut out, &hash);
+    if size == Some(304usize) { Some(out) } else { None }
+}
+
+fn read_limits(input: &[u8], at: usize, end: usize) -> Option<[u64; 6]> {
+    let field = match payload::read_field(&input, at, end, Layout::Compact) {
+        Some(f) => f,
+        None => {
+            return None;
+        },
+    };
+    if field.end != end || field.end - field.start != 54 {
+        return None;
+    }
+    let mut values = [0u64; 6];
+    let mut pos = field.start;
+    let mut i: usize = 0;
+    while i < 6
+        invariant i <= 6
+        decreases 6 - i
+    {
+        let child = match payload::read_field(&input, pos, end, Layout::Compact) {
+            Some(f) => f,
+            None => {
+                return None;
+            },
+        };
+        let word = match payload::read_word(&input, child.start, child.end, 8) {
+            Some(w) => w,
+            None => {
+                return None;
+            },
+        };
+        if word.next != child.end {
+            return None;
+        }
+        values[i] = word.value;
+        pos = child.end;
+        i += 1;
+    }
+    if pos == end { Some(values) } else { None }
+}
+
+pub fn decode(input: &[u8], used: usize) -> Option<Offer> {
+    // All fields have fixed sizes in this schema. Its exact length also
+    // implies the 4096-byte native offer cap and excludes trailing input.
+    if used != 304 || used > input.len() {
+        return None;
+    }
+    let hash = SCHEMA;
+    let header = match frame::open_frame(&input, used, &hash, 8) {
+        Some(f) => f,
+        None => {
+            return None;
+        },
+    };
+    if header.layout != Layout::Compact || header.start != 40 {
+        return None;
+    }
+    if input[40] != 1 || input[41] != 1 || input[42] != 1 || input[43] != 2 || input[44] != 6 {
+        return None;
+    }
+    let classes = CLASS_CODES;
+    let mut i: usize = 0;
+    while i < 6
+        invariant i <= 6
+        decreases 6 - i
+    {
+        if input[45 + i] != classes[i] {
+            return None;
+        }
+        i += 1;
+    }
+    let counts = match read_limits(&input, 51, 106) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let primary = match read_limits(&input, 106, 161) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let private = match read_limits(&input, 161, 216) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let maximum = match read_limits(&input, 216, 271) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if input[271] != 32 {
+        return None;
+    }
+    let mut identity = [0u8; 32];
+    i = 0;
+    while i < 32
+        invariant i <= 32
+        decreases 32 - i
+    {
+        identity[i] = input[272 + i];
+        i += 1;
+    }
+    let offer = Offer {
+        counts: counts,
+        primary_bytes: primary,
+        private_bytes: private,
+        maximum: maximum,
+        pool_identity: identity,
+    };
+    if admissible(&offer) { Some(offer) } else { None }
+}
+
+#[test]
+fn schema_matches_the_norito_root_name() {
+    let name = b"iroha_p2p::peer::receive_credit::GeometryOfferV1";
+    let digest = sha256::schema_hash(&name);
+    assert digest == SCHEMA;
+}
+
+#[test]
+fn minimum_geometry_and_explicit_input_extent() {
+    let offer = Offer {
+        counts: [1u64; 6],
+        primary_bytes: [581u64; 6],
+        private_bytes: [1743u64, 0, 0, 0, 0, 0],
+        maximum: [1u64; 6],
+        pool_identity: [42u8; 32],
+    };
+    let wire = match encode(&offer) {
+        Some(bytes) => bytes,
+        None => {
+            unreachable;
+        },
+    };
+    assert wire[39] == 2 && wire[41] == 1 && wire[43] == 2;
+    assert wire[51] == 54 && wire[52] == 8 && wire[271] == 32;
+    let mut storage = [255u8; 305];
+    let mut i: usize = 0;
+    while i < 304
+        invariant i <= 304
+        decreases 304 - i
+    {
+        storage[i] = wire[i];
+        i += 1;
+    }
+    let exact = decode(&storage, 304);
+    let short = decode(&storage, 303);
+    let extra = decode(&storage, 305);
+    let absent = [0u8; 3];
+    let missing = decode(&absent, 304);
+    assert exact == Some(offer) && short == None && extra == None && missing == None;
+}
+
+#[test]
+fn geometry_boundaries() {
+    let mut offer = Offer {
+        counts: [2305843009213693951u64; 6],
+        primary_bytes: [2147484223u64; 6],
+        private_bytes: [6442452669u64, 1, 2, u64::MAX, 0, 0],
+        maximum: [2147483643u64; 6],
+        pool_identity: [255u8; 32],
+    };
+    let wire = match encode(&offer) {
+        Some(bytes) => bytes,
+        None => {
+            unreachable;
+        },
+    };
+    let exact = decode(&wire, 304);
+    assert exact == Some(offer);
+    offer.counts = [2305843009213693952u64; 6];
+    let too_many = encode(&offer);
+    offer.counts = [1u64; 6];
+    offer.private_bytes = [6442452668u64, 1, 2, 3, 0, 0];
+    let safety_short = encode(&offer);
+    offer.private_bytes = [u64::MAX, 0, 0, 0, 1, 0];
+    let low_private = encode(&offer);
+    offer.private_bytes = [u64::MAX, 0, 0, 0, 0, 0];
+    offer.primary_bytes = [2147484222u64; 6];
+    let primary_short = encode(&offer);
+    offer.primary_bytes = [u64::MAX; 6];
+    offer.maximum = [u64::MAX; 6];
+    let too_large = encode(&offer);
+    assert too_many == None && safety_short == None && low_private == None;
+    assert primary_short == None && too_large == None;
+}
+
+#[test]
+fn malformed_inner_length_with_valid_checksum() {
+    let offer = Offer {
+        counts: [1u64; 6],
+        primary_bytes: [581u64; 6],
+        private_bytes: [1743u64, 0, 0, 0, 0, 0],
+        maximum: [1u64; 6],
+        pool_identity: [0u8; 32],
+    };
+    let mut wire = match encode(&offer) {
+        Some(bytes) => bytes,
+        None => {
+            unreachable;
+        },
+    };
+    wire[52] = 9;
+    let corrupt = decode(&wire, 304);
+    let hash = SCHEMA;
+    let sealed = frame::seal_frame(&mut wire, &hash, Layout::Compact, 8, 304);
+    let malformed = decode(&wire, 304);
+    assert corrupt == None && sealed == Some(304usize) && malformed == None;
+}

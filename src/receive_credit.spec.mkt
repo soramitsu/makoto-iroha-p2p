@@ -1,0 +1,35 @@
+/// V1 fixes its version, writer flags and class order. The arrays use the order
+/// Safety, Lane, Payload, Control, BlockSync, Low. Pool identity is opaque.
+#[derive(Copy)]
+pub struct Offer {
+    pub counts: [u64; 6],
+    pub primary_bytes: [u64; 6],
+    pub private_bytes: [u64; 6],
+    pub maximum: [u64; 6],
+    pub pool_identity: [u8; 32],
+}
+
+/// Geometry bounds for Iroha's 64-bit target, including the record envelope.
+pub spec fn valid(offer: Offer) -> bool {
+    (forall |i in 0..6|
+        1 <= offer.counts[i] <= 2305843009213693951
+            && 1 <= offer.maximum[i] <= 2147483643
+            && offer.primary_bytes[i] >= offer.maximum[i] + 580)
+        && offer.private_bytes[0] >= 3 * (offer.maximum[0] + 580)
+        && offer.private_bytes[4] == 0
+        && offer.private_bytes[5] == 0
+}
+
+/// Produce the complete canonical compact Norito frame for an admissible offer.
+pub fn encode(offer: &Offer) -> Option<[u8; 304]>
+    ensures match result {
+        Some(bytes) => valid(offer),
+        None => !valid(offer),
+    };
+
+/// Read exactly one offer occupying the first used bytes of the input.
+pub fn decode(input: &[u8], used: usize) -> Option<Offer>
+    ensures match result {
+        Some(offer) => used == 304 && used <= input.len() && valid(offer),
+        None => true,
+    };
