@@ -1,0 +1,52 @@
+/// One authenticated receive-credit stream with bounded incoming grants and one outgoing post.
+#[derive(Copy)]
+pub struct Channel {
+    stream: i64,
+    key: [u8; 32],
+    incoming: [u8; 32],
+    outgoing: [u8; 32],
+    maximum: [u64; 6],
+    next_in: [u64; 6],
+    next_out: [u64; 6],
+    granted: [u64; 6],
+    pending_class: u8,
+    pending_len: usize,
+    pending: [u8; 65519],
+    next_ping: u64,
+    ping_refill: i64,
+    ping_tokens: u8,
+}
+
+/// Authenticated plaintext and the credit class the application must check against its envelope.
+#[derive(Copy)]
+pub struct Delivery {
+    pub class: u8,
+    pub used: usize,
+}
+
+/// Exchange canonical geometry on an already authenticated transport. On success the channel owns the stream.
+pub fn open(
+    stream: i64,
+    key: &[u8; 32],
+    session_binding: &[u8; 32],
+    transport_binding: &[u8; 32],
+    network: &[u8; 32],
+    local_bls: &[u8; 48],
+    remote_bls: &[u8; 48],
+) -> Option<Channel>
+    uses io;
+
+/// Queue the exact plaintext and send its Request. Processing the authenticated Grant writes the Data.
+pub fn send(channel: &mut Channel, class: u8, plain: &[u8], used: usize) -> bool
+    uses io;
+
+/// Serve both directions' credit/control traffic until the next authenticated application payload.
+pub fn receive(channel: &mut Channel, out: &mut [u8]) -> Option<Delivery>
+    uses io;
+
+/// End the authenticated reader tenure and drop its local reservations.
+pub fn close(channel: &mut Channel) -> bool
+    uses io;
+
+/// Closed placeholder for offline replay before opening a peer session.
+pub fn inactive() -> Channel;

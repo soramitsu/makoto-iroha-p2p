@@ -1,0 +1,30 @@
+/// Rust RecordHeaderV1 fields authenticated by every record tag.
+#[derive(Copy)]
+pub struct Header {
+    pub kind: u8,
+    pub class: u8,
+    pub binding: [u8; 32],
+    pub sequence: u64,
+    pub plaintext: u64,
+}
+
+/// Complete compact Norito record header including its checksum.
+pub fn encode(header: &Header) -> Option<[u8; 97]>;
+
+/// Verify the canonical record header and reject unknown kinds or classes.
+pub fn decode(bytes: &[u8; 97]) -> Option<Header>;
+
+/// Encode the ordered authority tuple shared by the two authenticated BLS peers.
+pub fn authority(
+    out: &mut [u8],
+    network: &[u8; 32],
+    sender: &[u8; 48],
+    receiver: &[u8; 48],
+    session: &[u8; 32],
+    transport: &[u8; 32],
+    geometry: &[u8; 32],
+    bind_geometry: bool,
+) -> Option<usize>;
+
+/// Iroha's marked BLAKE2b-256 commitment to a canonical frame.
+pub fn commitment(data: &[u8], used: usize) -> Option<[u8; 32]>;

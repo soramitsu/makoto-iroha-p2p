@@ -1,0 +1,563 @@
+use payload::Layout;
+
+const HEADER_SCHEMA: [u8; 16] = [
+    99,
+    250,
+    161,
+    184,
+    207,
+    26,
+    226,
+    106,
+    112,
+    50,
+    68,
+    42,
+    38,
+    160,
+    148,
+    43,
+];
+const OFFER_AUTHORITY_SCHEMA: [u8; 16] = [
+    223,
+    231,
+    145,
+    247,
+    132,
+    56,
+    61,
+    128,
+    248,
+    65,
+    86,
+    29,
+    98,
+    214,
+    160,
+    220,
+];
+const RECORD_AUTHORITY_SCHEMA: [u8; 16] = [
+    40,
+    252,
+    47,
+    69,
+    192,
+    252,
+    22,
+    227,
+    238,
+    74,
+    121,
+    121,
+    237,
+    250,
+    80,
+    195,
+];
+
+fn admissible(h: &Header) -> bool {
+    h.kind < 5
+        && h.class < 6
+        && h.sequence > 0
+        && h.plaintext > 0
+        && (h.kind < 3 || (h.class == 5 && h.plaintext == 1))
+}
+
+pub fn encode(header: &Header) -> Option<[u8; 97]> {
+    if !admissible(&header) {
+        return None;
+    }
+    let mut bytes = [0u8; 97];
+    bytes[40] = 1;
+    bytes[41] = 1;
+    bytes[42] = 1;
+    bytes[43] = header.kind;
+    bytes[44] = 1;
+    bytes[45] = header.class;
+    bytes[46] = 32;
+    let mut i: usize = 0;
+    while i < 32
+        invariant i <= 32
+        decreases 32 - i
+    {
+        bytes[47 + i] = header.binding[i];
+        i += 1;
+    }
+    bytes[79] = 8;
+    bytes[88] = 8;
+    let first = payload::write_word(&mut bytes, 80, 8, header.sequence);
+    let second = payload::write_word(&mut bytes, 89, 8, header.plaintext);
+    let schema = HEADER_SCHEMA;
+    let sealed = frame::seal_frame(&mut bytes, &schema, Layout::Compact, 8, 97);
+    if first == Some(88usize) && second == Some(97usize) && sealed == Some(97usize) {
+        Some(bytes)
+    } else {
+        None
+    }
+}
+
+pub fn decode(bytes: &[u8; 97]) -> Option<Header> {
+    let sequence = match payload::read_word(&bytes, 80, 97, 8) {
+        Some(w) => w.value,
+        None => {
+            return None;
+        }
+    };
+    let plaintext = match payload::read_word(&bytes, 89, 97, 8) {
+        Some(w) => w.value,
+        None => {
+            return None;
+        }
+    };
+    let mut binding = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        invariant i <= 32
+        decreases 32 - i
+    {
+        binding[i] = bytes[47 + i];
+        i += 1;
+    }
+    let h = Header {
+        kind: bytes[43],
+        class: bytes[45],
+        binding: binding,
+        sequence: sequence,
+        plaintext: plaintext,
+    };
+    let canonical = match encode(&h) {
+        Some(b) => b,
+        None => {
+            return None;
+        }
+    };
+    let mut i: usize = 0;
+    while i < 97
+        invariant i <= 97
+        decreases 97 - i
+    {
+        if canonical[i] != bytes[i] {
+            return None;
+        }
+        i += 1;
+    }
+    Some(h)
+}
+
+// Vec<u8> inside the Norito tuple carries a fixed u64 element count.
+// PeerId wraps the canonical tagged 49-byte BLS-normal public key.
+fn write_peer(out: &mut [u8], at: usize, key: &[u8; 48]) {
+    out[at] = 107;
+    out[at + 1] = 106;
+    out[at + 2] = 49;
+    let mut i: usize = 0;
+    while i < 7
+        invariant i <= 7
+        decreases 7 - i
+    {
+        out[at + 3 + i] = 0;
+        i += 1;
+    }
+    out[at + 10] = 1;
+    out[at + 11] = 2;
+    let mut i: usize = 0;
+    while i < 48
+        invariant i <= 48
+        decreases 48 - i
+    {
+        out[at + 12 + 2 * i] = 1;
+        out[at + 13 + 2 * i] = key[i];
+        i += 1;
+    }
+}
+
+fn write_array(out: &mut [u8], at: usize, value: &[u8; 32]) {
+    out[at] = 64;
+    let mut i: usize = 0;
+    while i < 32
+        invariant i <= 32
+        decreases 32 - i
+    {
+        out[at + 1 + 2 * i] = 1;
+        out[at + 2 + 2 * i] = value[i];
+        i += 1;
+    }
+}
+
+pub fn authority(
+    out: &mut [u8],
+    network: &[u8; 32],
+    sender: &[u8; 48],
+    receiver: &[u8; 48],
+    session: &[u8; 32],
+    transport: &[u8; 32],
+    geometry: &[u8; 32],
+    bind_geometry: bool,
+) -> Option<usize> {
+    let used: usize = if bind_geometry { 531 } else { 465 };
+    if used > out.len() {
+        return None;
+    }
+    let mut same = true;
+    let mut i: usize = 0;
+    while i < 48
+        invariant i <= 48
+        decreases 48 - i
+    {
+        if sender[i] != receiver[i] {
+            same = false;
+        }
+        i += 1;
+    }
+    if same {
+        return None;
+    }
+    let bind = b"iroha:p2p:receive-credit-binding:v1|";
+    let offer = b"iroha:p2p:receive-credit-geometry:v1|";
+    let domain_len = if bind_geometry { bind.len() } else { offer.len() };
+    out[40] = (domain_len + 8) as u8;
+    let domain = payload::write_word(&mut out, 41, 8, domain_len as u64);
+    if domain != Some(49usize) {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < domain_len
+        invariant i <= domain_len
+        decreases domain_len - i
+    {
+        out[49 + i] = if bind_geometry { bind[i] } else { offer[i] };
+        i += 1;
+    }
+    let net = 49 + domain_len;
+    out[net] = 32;
+    let mut i: usize = 0;
+    while i < 32
+        invariant i <= 32
+        decreases 32 - i
+    {
+        out[net + 1 + i] = network[i];
+        i += 1;
+    }
+    write_peer(&mut out, net + 33, &sender);
+    write_peer(&mut out, net + 141, &receiver);
+    write_array(&mut out, net + 249, &session);
+    write_array(&mut out, net + 314, &transport);
+    if bind_geometry {
+        write_array(&mut out, net + 379, &geometry);
+        out[net + 444] = 1;
+        out[net + 445] = 1;
+    }
+    let schema = if bind_geometry { RECORD_AUTHORITY_SCHEMA } else { OFFER_AUTHORITY_SCHEMA };
+    let result_size = frame::seal_frame(&mut out, &schema, Layout::Compact, 8, used);
+    result_size
+}
+
+pub fn commitment(data: &[u8], used: usize) -> Option<[u8; 32]> {
+    let mut out = [0u8; 32];
+    let ok = blake2::blake2b_prefix(&data, used, &mut out);
+    if !ok {
+        return None;
+    }
+    out[31] = out[31] | 1;
+    Some(out)
+}
+
+// Rust conformance/credit_reference.rs encodes these with the actual NetworkId,
+// PeerId, compact Norito archive and explicitly named RecordHeaderV1 schema.
+#[test]
+fn rust_authority_and_header_vectors() {
+    let network = [161u8; 32];
+    let a: [u8; 48] = [
+        180,
+        37,
+        193,
+        246,
+        108,
+        150,
+        168,
+        185,
+        66,
+        88,
+        51,
+        160,
+        35,
+        173,
+        143,
+        189,
+        150,
+        116,
+        127,
+        44,
+        55,
+        193,
+        105,
+        252,
+        157,
+        179,
+        231,
+        48,
+        245,
+        188,
+        25,
+        69,
+        23,
+        9,
+        153,
+        186,
+        46,
+        226,
+        69,
+        95,
+        153,
+        63,
+        198,
+        66,
+        177,
+        23,
+        241,
+        59,
+    ];
+    let b: [u8; 48] = [
+        173,
+        108,
+        10,
+        152,
+        214,
+        132,
+        132,
+        112,
+        14,
+        143,
+        105,
+        20,
+        61,
+        2,
+        173,
+        92,
+        99,
+        5,
+        74,
+        203,
+        149,
+        147,
+        83,
+        255,
+        166,
+        76,
+        91,
+        97,
+        120,
+        57,
+        0,
+        144,
+        213,
+        170,
+        199,
+        138,
+        80,
+        191,
+        132,
+        153,
+        186,
+        163,
+        47,
+        151,
+        151,
+        3,
+        123,
+        135,
+    ];
+    let s = [51u8; 32];
+    let t = [85u8; 32];
+    let g = [119u8; 32];
+    let mut out = [0u8; 531];
+    let n = authority(&mut out, &network, &a, &b, &s, &t, &g, false);
+    assert n == Some(465usize);
+    let computed = commitment(&out, 465);
+    assert computed
+        == Some([
+            244,
+            43,
+            179,
+            103,
+            14,
+            67,
+            124,
+            190,
+            53,
+            112,
+            141,
+            234,
+            90,
+            147,
+            173,
+            129,
+            150,
+            235,
+            202,
+            141,
+            151,
+            72,
+            116,
+            146,
+            168,
+            37,
+            105,
+            191,
+            140,
+            177,
+            165,
+            31,
+        ]);
+    let n = authority(&mut out, &network, &a, &b, &s, &t, &g, true);
+    assert n == Some(531usize);
+    let computed = commitment(&out, 531);
+    assert computed
+        == Some([
+            30,
+            171,
+            98,
+            102,
+            87,
+            150,
+            237,
+            187,
+            151,
+            199,
+            8,
+            194,
+            223,
+            216,
+            112,
+            82,
+            18,
+            21,
+            224,
+            70,
+            200,
+            240,
+            74,
+            142,
+            41,
+            227,
+            123,
+            127,
+            214,
+            5,
+            103,
+            57,
+        ]);
+    let h = Header { kind: 2, class: 4, binding: s, sequence: 4660, plaintext: 257 };
+    let mut bytes = match encode(&h) {
+        Some(v) => v,
+        None => {
+            assert false;
+            return;
+        }
+    };
+    assert bytes
+        == [
+            78,
+            82,
+            84,
+            48,
+            0,
+            0,
+            99,
+            250,
+            161,
+            184,
+            207,
+            26,
+            226,
+            106,
+            112,
+            50,
+            68,
+            42,
+            38,
+            160,
+            148,
+            43,
+            0,
+            57,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            2,
+            215,
+            7,
+            144,
+            76,
+            165,
+            135,
+            205,
+            2,
+            1,
+            1,
+            1,
+            2,
+            1,
+            4,
+            32,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            51,
+            8,
+            52,
+            18,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            8,
+            1,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+    let computed = decode(&bytes);
+    assert computed == Some(h);
+    bytes[96] = bytes[96] ^ 1;
+    let computed = decode(&bytes);
+    assert computed == None;
+}

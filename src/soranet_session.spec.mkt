@@ -1,0 +1,27 @@
+/// Pinned endpoint, compatible first-release identity metadata and admission policy.
+pub struct SessionConfig {
+    pub network: [u8; 32],
+    pub peer: [u8; 48],
+    pub local: [u8; 48],
+    pub secret: [u8; 32],
+    pub local_tail: [u8; 2048],
+    pub local_tail_len: usize,
+    pub expected_caps: [u8; 2048],
+    pub expected_caps_len: usize,
+    pub puzzle_memory: u32,
+    pub puzzle_time: u32,
+    pub puzzle_lanes: u32,
+    pub puzzle_difficulty: u8,
+    pub ticket_ttl: u32,
+    pub min_ticket_ttl: u32,
+    pub search_seconds: u32,
+}
+/// Authenticated keys and bindings returned only after both peer signatures verify.
+pub struct Session {
+    pub key: [u8; 32],
+    pub session_binding: [u8; 32],
+    pub transport_binding: [u8; 32],
+}
+/// Authenticate the peer over an already negotiated iroha-p2p/1 TLS stream.
+pub fn connect(fd: i64, config: &SessionConfig, out: &mut Session) -> bool
+    uses io;

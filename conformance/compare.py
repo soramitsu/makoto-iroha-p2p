@@ -128,6 +128,8 @@ edition = "2027"
 makoto = "0.1.0"
 [dependencies]
 iroha_p2p = {{ path = {relative} }}
+[capabilities]
+io = true
 ''')
         source = ["use receive_credit::Offer;", *(code for code, _ in cases), "fn main() -> u8 {"]
         for i in range(1, len(cases) + 1):

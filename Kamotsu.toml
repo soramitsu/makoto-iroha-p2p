@@ -7,7 +7,19 @@ edition = "2027"
 makoto = "0.1.0"
 
 [library]
-modules = ["receive_credit"]
+modules = ["receive_credit", "credit_record", "credit_session", "delegation", "soranet_session"]
 
 [dependencies]
 norito = { path = "../norito" }
+
+blake2 = { path = "../blake2" }
+
+blst = { path = "../blst" }
+
+ed25519_dalek = { path = "../ed25519_dalek" }
+
+sha3 = { path = "../sha3" }
+blake3 = { path = "../blake3" }
+
+[capabilities]
+io = true

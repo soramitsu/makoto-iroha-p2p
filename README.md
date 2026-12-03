@@ -1,68 +1,55 @@
-# Receive-credit geometry offers
+# Iroha 3 peer transport for Makoto
 
-The `iroha_p2p` source package implements the offline `GeometryOfferV1` codec
-from Iroha's `crates/iroha_p2p/src/peer/receive_credit/negotiation.rs`.
-Declare a Kamotsu path dependency on this package and import
-`receive_credit::Offer`. Each array follows the wire order Safety, Lane,
-Payload, Control, BlockSync, Low. The pool identity is an opaque 32-byte value.
+The `iroha_p2p` Kamotsu library implements the outgoing TCP/TLS observer path to an Iroha 3 validator. Makoto owns the SoraNet V5 handshake, peer authentication, receive-credit negotiation and record processing. The checked native host supplies sockets, TLS 1.3, random bytes and cryptographic primitives.
 
-- `receive_credit::encode(&offer)` returns the 304-byte compact Norito frame.
-  It rejects inadmissible geometry before writing. The Rust writer can also
-  serialize inadmissible values, which its reader then rejects.
-- `receive_credit::decode(&input, used)` checks exactly the initialized prefix.
-  It validates the header, schema, checksum, fixed field widths, version, writer
-  flags, class order and geometry. Any rejection returns `None`.
+## Peer lifecycle
 
-The bounds match the 64-bit Rust owner. Each class needs a positive count up
-to Tokio's permit limit, a positive maximum up to 2,147,483,643 and primary
-capacity for that maximum plus 580 bytes. Safety needs private capacity for
-three such messages. Both low classes must have zero private capacity.
+1. Connect to a configured validator and negotiate the `iroha-p2p/1` TLS protocol. Supply the resulting handle and a `soranet_session::SessionConfig` to `soranet_session::connect`. The config selects the network, pins the remote BLS identity and contains the observer's own BLS identity and secret. The client verifies the channel-bound delegation, completes the admission puzzle, authenticates the hybrid X25519/ML-KEM-768 exchange with the delegated ML-DSA-65 key, and verifies the signed peer identity. A successful call fills the caller's `Session`.
+2. Pass the same handle, session key, session and transport bindings, network and ordered BLS public keys to `credit_session::open`. The two sides exchange authenticated geometry offers. The returned `Channel` owns the handle. The caller closes the handle if authentication or geometry negotiation fails.
+3. Call `credit_session::send` with the canonical network payload and its class. It sends a Request and retains one outbound payload. `credit_session::receive` processes incoming controls, transmits the payload when its exact Grant arrives, and returns authenticated Data with its class and initialized byte count. The application decodes the envelope and checks that its class and source match the authenticated session.
+4. Call `credit_session::close` on completion. A malformed record, failed tag, invalid sequence or mismatched grant ends the session. Reconnect and authenticate a new channel to resume.
 
-## Reproduce the comparison
+The observer advertises six receive classes in the wire order Safety, Lane, Payload, Control, BlockSync and Low. It grants at most one incoming message per class, and accepts at most 65,519 bytes of plaintext per record. Each outgoing payload must also fit the remote class maximum. Receive buffers must accommodate the admitted payload. The observer responds to authenticated health pings and bounds control-only traffic. Its five-minute local idle interval matches the Rust default. This package supports client-initiated TCP/TLS sessions using the default first-release handshake suite and a BLS-normal identity on each side.
 
-Run these commands from the package directory with Kamotsu on your path. Supply the path to the Rust Iroha checkout.
+## Codecs
 
-```sh
-kamotsu test
-python3 conformance/compare.py --kamotsu "$(command -v kamotsu)" --iroha /path/to/iroha
-```
+`receive_credit::encode` returns the 304-byte compact Norito geometry offer. `receive_credit::decode` checks the exact frame, including schema, checksum, version, writer flags, class order and budgets. Each class needs positive count and plaintext capacity. Primary capacity includes 580 bytes of envelope overhead. Safety needs private capacity for three maximum messages. BlockSync and Low declare zero private capacity.
 
-The comparison builds Iroha's locked P2P library offline to select Norito and
-Tokio. To reuse an existing build, pass `--rlibs <norito.rlib> <tokio.rlib>`.
-The script extracts the private
-Rust type, encode and parse methods, class definitions and limits directly
-from that tree into a temporary fixture. If those definitions move, review
-the extraction before updating it.
-
-The interpreter and a checked native consumer compare decoded fields and
-every encoded byte for three Rust offers. They also check 29 Rust rejections,
-including bad geometry, metadata, truncation, trailing bytes, and malformed
-lengths with recomputed checksums. These checks provide fixture evidence.
-Formal proof and release qualification remain open.
-
-TODO: Implement and qualify the surrounding P2P owners separately. This
-package has no pool construction, commitments, peer identity checks, encrypted
-framing, credit state, scheduling, networking or node integration.
+`delegation::preface` and `delegation::verify` expose the canonical V5 delegation exchange. `credit_record::encode` and `decode` check the 97-byte record header. `credit_record::authority` and `commitment` construct the ordered, geometry-bound record authority using canonical Norito and Iroha's marked BLAKE2b-256 hash.
 
 ## Use with Kamotsu
 
-This [Makoto](https://github.com/soramitsu/makoto) source library uses the package name `iroha_p2p`. With a matching Kamotsu toolchain on your path, run these commands from a directory for sibling checkouts.
+Use the Makoto source workspace's sibling packages, or fetch the repositories into a common parent directory.
 
 ```sh
-git clone https://github.com/soramitsu/makoto-norito.git norito
-git clone https://github.com/soramitsu/makoto-sha2.git sha2
-git clone https://github.com/soramitsu/makoto-simdutf8.git simdutf8
-git clone https://github.com/soramitsu/makoto-iroha-p2p.git iroha_p2p
-kamotsu --package iroha_p2p check
-kamotsu --package iroha_p2p test
+for lib in iroha_p2p blake2 blake3 blst curve25519_dalek ed25519 ed25519_dalek keccak norito sha2 sha3 simdutf8; do
+    repo=$(printf '%s' "$lib" | tr '_' '-')
+    git clone "https://github.com/soramitsu/makoto-$repo.git" "$lib"
+done
 ```
 
-A sibling application can import the package from its `Kamotsu.toml`.
+A sibling consumer declares the source dependency and the native I/O capability.
 
 ```toml
 [dependencies]
 iroha_p2p = { path = "../iroha_p2p" }
+
+[capabilities]
+io = true
 ```
+
+## Conformance
+
+From the package root, run the following with the matching Kamotsu toolchain and Rust Iroha checkout.
+
+```sh
+kamotsu test --native
+python3 conformance/compare.py --kamotsu "$(command -v kamotsu)" --iroha /path/to/iroha
+python3 conformance/check_delegation.py --kamotsu "$(command -v kamotsu)"
+python3 conformance/credit_peer/check.py --kamotsu "$(command -v kamotsu)" --iroha /path/to/iroha
+```
+
+The geometry comparison extracts the private offer codec from the Rust checkout and checks canonical frames and rejections. The delegation fixture checks a Rust-produced exchange and altered authorities. The record tests compare Rust-produced bytes and commitments. The loopback executable exchanges asymmetric offers, simultaneous requests, a full-size payload and health pings with an independent Rust peer. It also checks refusal of unsolicited Data, excessive lengths, reversed bindings, bad tags, repeated Requests and excess pings. The live observer test in Iroha's `tests/interop/makoto/check_native_peer.py` exercises the TLS and handshake path against four validators. Checked native tests provide interoperability evidence. Formal proofs and release qualification remain open.
 
 ## License
 

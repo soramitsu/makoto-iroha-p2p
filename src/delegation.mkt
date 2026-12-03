@@ -1,0 +1,381 @@
+use payload::Span;
+use payload::Layout;
+
+const DELEGATION_SCHEMA: [u8; 16] = [
+    197,
+    46,
+    68,
+    94,
+    95,
+    237,
+    8,
+    237,
+    21,
+    112,
+    9,
+    188,
+    101,
+    134,
+    34,
+    4,
+];
+const CERTIFICATE_SCHEMA: [u8; 16] = [
+    213,
+    174,
+    97,
+    234,
+    254,
+    64,
+    135,
+    118,
+    171,
+    143,
+    160,
+    83,
+    2,
+    22,
+    126,
+    68,
+];
+
+fn copy_bytes(src: &[u8], from: usize, dst: &mut [u8], at: usize, count: usize) -> bool {
+    if from > src.len() || at > dst.len() || count > src.len() - from || count > dst.len() - at {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < count
+        decreases count - i
+    {
+        dst[at + i] = src[from + i];
+        i += 1;
+    }
+    true
+}
+fn eq_span(src: &[u8], s: Span, expected: &[u8]) -> bool {
+    if s.end > src.len() || s.start > s.end || s.end - s.start != expected.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < expected.len()
+        decreases expected.len() - i
+    {
+        if src[s.start + i] != expected[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn eq_framed(src: &[u8], at: usize, expected: &[u8]) -> bool {
+    if at > src.len() || expected.len() > (src.len() - at) / 2 {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < expected.len()
+        decreases expected.len() - i
+    {
+        if src[at + i * 2] != 1 || src[at + i * 2 + 1] != expected[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+fn public_key(src: &[u8], s: Span, algo: u8, dst: &mut [u8]) -> bool {
+    // PublicKey serializes the algorithm and raw key in a sequence of one-byte fields.
+    let count = match payload::read_count(&src, s.start, s.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if count.value != (1 + dst.len()) as u64
+        || s.end - count.next != 2 * (1 + dst.len())
+        || src[count.next] != 1
+        || src[count.next + 1] != algo {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < dst.len()
+        decreases dst.len() - i
+    {
+        let at = count.next + 2 + i * 2;
+        if src[at] != 1 {
+            return false;
+        }
+        dst[i] = src[at + 1];
+        i += 1;
+    }
+    true
+}
+fn signature(src: &[u8], s: Span, dst: &mut [u8]) -> bool {
+    let count = match payload::read_count(&src, s.start, s.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if count.value != dst.len() as u64 || s.end - count.next != dst.len() {
+        return false;
+    }
+    let size = dst.len();
+    copy_bytes(&src, count.next, &mut dst, 0, size)
+}
+fn hash_with(domain: &[u8], bytes: &[u8], used: usize) -> [u8; 32] {
+    let mut h = blake2::start();
+    let mut i: usize = 0;
+    while i < domain.len()
+        decreases domain.len() - i
+    {
+        let ok = blake2::push(&mut h, domain[i]);
+        i += 1;
+    }
+    i = 0;
+    while i < used
+        decreases used - i
+    {
+        let ok = blake2::push(&mut h, bytes[i]);
+        i += 1;
+    }
+    let mut out = blake2::finish(&h);
+    out[31] |= 1;
+    out
+}
+pub fn preface(challenge: &[u8; 32], binding: &[u8; 32]) -> Option<[u8; 70]> {
+    let mut out = [0u8; 70];
+    let magic = b"I2P2";
+    let m = copy_bytes(&magic, 0, &mut out, 0, 4);
+    out[4] = 5;
+    out[37] = 1;
+    let mut different = false;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        if challenge[i] != challenge[0] {
+            different = true;
+        }
+        out[5 + i] = challenge[i];
+        out[38 + i] = binding[i];
+        i += 1;
+    }
+    if !different {
+        return None;
+    }
+    Some(out)
+}
+pub fn verify(
+    data: &[u8],
+    used: usize,
+    network: &[u8; 32],
+    node: &[u8; 48],
+    challenge: &[u8; 32],
+    binding: &[u8; 32],
+) -> Option<Verified> {
+    // Each key, signature and bound array has fixed width in the canonical V5 model.
+    if used != 4525 || used > data.len() {
+        return None;
+    }
+    let schema = DELEGATION_SCHEMA;
+    let cert_schema = CERTIFICATE_SCHEMA;
+    let header = match frame::open_frame(&data, used, &schema, 8) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if header.start != 40 || header.layout != Layout::Compact {
+        return None;
+    }
+    let outer = match payload::read_field(&data, 40, used, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let possession = match payload::read_field(&data, outer.end, used, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let cert = match payload::read_field(&data, outer.start, outer.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let sig = match payload::read_field(&data, cert.end, outer.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let statement = match payload::read_field(
+        &data,
+        possession.start,
+        possession.end,
+        Layout::Compact,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let proofsig = match payload::read_field(
+        &data,
+        statement.end,
+        possession.end,
+        Layout::Compact,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if possession.end != used
+        || sig.end != outer.end
+        || proofsig.end != possession.end
+        || cert.end - cert.start != 4134
+        || outer.end - outer.start != 4241
+        || statement.end - statement.start != 165 {
+        return None;
+    }
+    let version = match payload::read_field(&data, cert.start, cert.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let net = match payload::read_field(&data, version.end, cert.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let peer = match payload::read_field(&data, net.end, cert.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let key = match payload::read_field(&data, peer.start, peer.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let transport = match payload::read_field(&data, peer.end, cert.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let relay = match payload::read_field(&data, transport.end, cert.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if version.end - version.start != 1
+        || data[version.start] != 5
+        || !eq_span(&data, net, &network)
+        || key.end != peer.end
+        || relay.end != cert.end {
+        return None;
+    }
+    let mut node_key = [0u8; 48];
+    let mut transport_key = [0u8; 32];
+    let mut relay_key = [0u8; 1952];
+    let valid_0 = public_key(&data, key, 2, &mut node_key);
+    let valid_1 = public_key(&data, transport, 0, &mut transport_key);
+    let valid_2 = public_key(&data, relay, 4, &mut relay_key);
+    if !valid_0 || !valid_1 || !valid_2 {
+        return None;
+    }
+    let mut i: usize = 0;
+    while i < 48
+        decreases 48 - i
+    {
+        if node_key[i] != node[i] {
+            return None;
+        }
+        i += 1;
+    }
+    let mut cert_sig = [0u8; 96];
+    let mut proof_sig = [0u8; 64];
+    let valid_0 = signature(&data, sig, &mut cert_sig);
+    let valid_1 = signature(&data, proofsig, &mut proof_sig);
+    if !valid_0 || !valid_1 {
+        return None;
+    }
+    let dg = match payload::read_field(&data, statement.start, statement.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let nonce = match payload::read_field(&data, dg.end, statement.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let chan = match payload::read_field(&data, nonce.end, statement.end, Layout::Compact) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if chan.end != statement.end
+        || nonce.end - nonce.start != 64
+        || chan.end - chan.start != 66
+        || data[chan.start] != 1
+        || data[chan.start + 1] != 64
+        || !eq_framed(&data, nonce.start, &challenge)
+        || !eq_framed(&data, chan.start + 2, &binding) {
+        return None;
+    }
+    let mut canonical = [0u8; 4281];
+    let valid_0 = copy_bytes(&data, outer.start, &mut canonical, 40, 4241);
+    if !valid_0 {
+        return None;
+    }
+    let sealed = frame::seal_frame(&mut canonical, &cert_schema, Layout::Compact, 8, 4281);
+    if sealed != Some(4281) {
+        return None;
+    }
+    let digest_domain = b"iroha:p2p:soranet-transport-certificate-digest:v5|";
+    let cert_digest = hash_with(&digest_domain, &canonical, 4281);
+    if !eq_span(&data, dg, &cert_digest) {
+        return None;
+    }
+    let mut preimage = [0u8; 4177];
+    let cert_domain = b"iroha:p2p:soranet-transport-certificate:v5|";
+    let valid_0 = copy_bytes(&cert_domain, 0, &mut preimage, 0, cert_domain.len());
+    let valid_1 = copy_bytes(&data, cert.start, &mut preimage, cert_domain.len(), 4134);
+    if !valid_0 || !valid_1 {
+        return None;
+    }
+    let mut signed = [0u8; 202];
+    let proof_domain = b"iroha:p2p:soranet-transport-proof:v5|";
+    let valid_0 = copy_bytes(&proof_domain, 0, &mut signed, 0, proof_domain.len());
+    let valid_1 = copy_bytes(&data, statement.start, &mut signed, proof_domain.len(), 165);
+    if !valid_0 || !valid_1 {
+        return None;
+    }
+    let dst = [1u8];
+    let prefix = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_NUL_for signing messages";
+    if !bls_min_pk::verify(&node, &preimage, &cert_sig, &dst, &prefix)
+        || !ed25519_dalek::verify_prime_order(&transport_key, &proof_sig, &signed) {
+        return None;
+    }
+    let delegation_domain = b"iroha:p2p:soranet-transport-delegation-binding:v5|";
+    let full = hash_with(&delegation_domain, &data, used);
+    Some(Verified {
+        transport: transport_key,
+        mldsa65: relay_key,
+        certificate_digest: cert_digest,
+        delegation_binding: full,
+    })
+}

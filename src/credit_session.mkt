@@ -1,0 +1,540 @@
+use credit_record::Header;
+
+const LIMIT: usize = 65519;
+const POOL_ID: [u8; 32] = [
+    162,
+    194,
+    245,
+    206,
+    79,
+    216,
+    209,
+    116,
+    54,
+    69,
+    54,
+    110,
+    247,
+    240,
+    111,
+    164,
+    231,
+    124,
+    6,
+    162,
+    142,
+    183,
+    11,
+    138,
+    140,
+    62,
+    41,
+    175,
+    182,
+    228,
+    237,
+    241,
+];
+
+fn write_all(fd: i64, bytes: &[u8], used: usize) -> bool
+    uses io
+{
+    if used > bytes.len() {
+        return false;
+    }
+    let mut at: usize = 0;
+    while at < used
+        invariant at <= used
+        decreases used - at
+    {
+        let n = os_write(fd, &bytes, at, used - at);
+        if n <= 0 || n as usize > used - at {
+            return false;
+        }
+        at += n as usize;
+    }
+    true
+}
+fn read_all(fd: i64, bytes: &mut [u8], used: usize) -> bool
+    uses io
+{
+    if used > bytes.len() {
+        return false;
+    }
+    let mut at: usize = 0;
+    while at < used
+        invariant at <= used
+        decreases used - at
+    {
+        let n = os_read(fd, &mut bytes, at, used - at);
+        if n <= 0 || n as usize > used - at {
+            return false;
+        }
+        at += n as usize;
+    }
+    true
+}
+fn aad(bytes: &[u8; 97]) -> [u8; 132] {
+    let domain = b"iroha:p2p:receive-credit-record:v1|";
+    let mut out = [0u8; 132];
+    let mut i: usize = 0;
+    while i < 35
+        invariant i <= 35
+        decreases 35 - i
+    {
+        out[i] = domain[i];
+        i += 1;
+    }
+    let mut i: usize = 0;
+    while i < 97
+        invariant i <= 97
+        decreases 97 - i
+    {
+        out[i + 35] = bytes[i];
+        i += 1;
+    }
+    out
+}
+fn write_record(fd: i64, key: &[u8; 32], header: &Header, plain: &[u8], used: usize) -> bool
+    uses io
+{
+    if used > LIMIT
+        || used > plain.len()
+        || (header.kind == 2 && header.plaintext != used as u64)
+        || (header.kind != 2 && used != 0) {
+        return false;
+    }
+    let bytes = match credit_record::encode(&header) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let ad = aad(&bytes);
+    let mut nonce = [0u8; 12];
+    let mut sealed = [0u8; 65535];
+    let rand = os_random(&mut nonce, 12);
+    if rand != 0 || nonce == [0u8; 12] {
+        return false;
+    }
+    let size = os_chacha_seal(&key, &nonce, &ad, ad.len(), &plain, used, &mut sealed);
+    let prefix = [0u8, 0, 0, 97];
+    if size != (used + 16) as i64 {
+        return false;
+    }
+    write_all(fd, &prefix, 4)
+        && write_all(fd, &bytes, 97)
+        && write_all(fd, &nonce, 12)
+        && write_all(fd, &sealed, used + 16)
+}
+
+fn local_offer() -> receive_credit::Offer {
+    receive_credit::Offer {
+        counts: [1u64; 6],
+        primary_bytes: [66099u64; 6],
+        private_bytes: [198297u64, 1743, 1743, 1743, 0, 0],
+        maximum: [65519u64; 6],
+        pool_identity: POOL_ID,
+    }
+}
+
+fn write_offer(fd: i64, key: &[u8; 32], ad: &[u8], offer: &[u8; 304]) -> bool
+    uses io
+{
+    let mut nonce = [0u8; 12];
+    let r = os_random(&mut nonce, 12);
+    if r != 0 || nonce == [0u8; 12] {
+        return false;
+    }
+    let mut sealed = [0u8; 320];
+    let n = os_chacha_seal(&key, &nonce, &ad, 465, &offer, 304, &mut sealed);
+    let prefix = [0u8, 0, 1, 76];
+    n == 320
+        && write_all(fd, &prefix, 4)
+        && write_all(fd, &nonce, 12)
+        && write_all(fd, &sealed, 320)
+}
+fn read_offer(fd: i64, key: &[u8; 32], ad: &[u8], offer: &mut [u8; 304]) -> bool
+    uses io
+{
+    let mut prefix = [0u8; 4];
+    let read = read_all(fd, &mut prefix, 4);
+    if !read || prefix != [0u8, 0, 1, 76] {
+        return false;
+    }
+    let mut nonce = [0u8; 12];
+    let mut sealed = [0u8; 320];
+    let read = read_all(fd, &mut nonce, 12);
+    if !read {
+        return false;
+    }
+    let read = read_all(fd, &mut sealed, 320);
+    if !read {
+        return false;
+    }
+    let n = os_chacha_open(&key, &nonce, &ad, 465, &sealed, 320, &mut offer);
+    n == 304
+}
+
+pub fn open(
+    stream: i64,
+    key: &[u8; 32],
+    session_binding: &[u8; 32],
+    transport_binding: &[u8; 32],
+    network: &[u8; 32],
+    local_bls: &[u8; 48],
+    remote_bls: &[u8; 48],
+) -> Option<Channel> {
+    let offer = local_offer();
+    let bytes = match receive_credit::encode(&offer) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let own = match credit_record::commitment(&bytes, 304) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut ad = [0u8; 531];
+    let n = credit_record::authority(
+        &mut ad,
+        &network,
+        &local_bls,
+        &remote_bls,
+        &session_binding,
+        &transport_binding,
+        &own,
+        false,
+    );
+    if n != Some(465usize) || !write_offer(stream, &key, &ad, &bytes) {
+        return None;
+    }
+    let n = credit_record::authority(
+        &mut ad,
+        &network,
+        &remote_bls,
+        &local_bls,
+        &session_binding,
+        &transport_binding,
+        &own,
+        false,
+    );
+    if n != Some(465usize) {
+        return None;
+    }
+    let mut peer_bytes = [0u8; 304];
+    let ok = read_offer(stream, &key, &ad, &mut peer_bytes);
+    if !ok {
+        return None;
+    }
+    let remote = match receive_credit::decode(&peer_bytes, 304) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let peer = match credit_record::commitment(&peer_bytes, 304) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let n = credit_record::authority(
+        &mut ad,
+        &network,
+        &local_bls,
+        &remote_bls,
+        &session_binding,
+        &transport_binding,
+        &peer,
+        true,
+    );
+    if n != Some(531usize) {
+        return None;
+    }
+    let outgoing = match credit_record::commitment(&ad, 531) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let n = credit_record::authority(
+        &mut ad,
+        &network,
+        &remote_bls,
+        &local_bls,
+        &session_binding,
+        &transport_binding,
+        &own,
+        true,
+    );
+    if n != Some(531usize) {
+        return None;
+    }
+    let incoming = match credit_record::commitment(&ad, 531) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut secret = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        invariant i <= 32
+        decreases 32 - i
+    {
+        secret[i] = key[i];
+        i += 1;
+    }
+    let opened_at = os_steady_ms();
+    if opened_at < 0 {
+        return None;
+    }
+    Some(Channel {
+        stream: stream,
+        key: secret,
+        incoming: incoming,
+        outgoing: outgoing,
+        maximum: remote.maximum,
+        next_in: [1u64; 6],
+        next_out: [1u64; 6],
+        granted: [0u64; 6],
+        pending_class: 0,
+        pending_len: 0,
+        pending: [0u8; 65519],
+        next_ping: 1,
+        ping_refill: opened_at,
+        ping_tokens: 2,
+    })
+}
+
+pub fn close(channel: &mut Channel) -> bool {
+    let fd = channel.stream;
+    channel.stream = -1;
+    channel.key = [0u8; 32];
+    channel.pending_len = 0;
+    if fd < 0 {
+        return true;
+    }
+    let result_code = os_close(fd);
+    result_code == 0
+}
+
+pub fn send(channel: &mut Channel, class: u8, plain: &[u8], used: usize) -> bool {
+    if channel.stream < 0
+        || class >= 6
+        || used == 0
+        || used > LIMIT
+        || used > plain.len()
+        || used as u64 > channel.maximum[class as usize]
+        || channel.pending_len != 0 {
+        return false;
+    }
+    let header = Header {
+        kind: 0,
+        class: class,
+        binding: channel.outgoing,
+        sequence: channel.next_out[class as usize],
+        plaintext: used as u64,
+    };
+    let empty = [0u8; 1];
+    if !write_record(channel.stream, &channel.key, &header, &empty, 0) {
+        let ignored = close(&mut channel);
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < used
+        invariant i <= used
+        decreases used - i
+    {
+        channel.pending[i] = plain[i];
+        i += 1;
+    }
+    channel.pending_class = class;
+    channel.pending_len = used;
+    true
+}
+
+fn accepts(channel: &Channel, h: &Header) -> bool {
+    let i = h.class as usize;
+    if h.kind == 1 {
+        return h.binding == channel.outgoing
+            && channel.pending_len > 0
+            && h.class == channel.pending_class
+            && h.sequence == channel.next_out[i]
+            && h.plaintext == channel.pending_len as u64;
+    }
+    if h.binding != channel.incoming {
+        return false;
+    }
+    if h.kind == 3 {
+        return h.sequence == channel.next_ping && h.sequence < u64::MAX;
+    }
+    if h.kind == 4
+        || h.plaintext > LIMIT as u64
+        || h.sequence != channel.next_in[i]
+        || h.sequence == u64::MAX {
+        return false;
+    }
+    if h.kind == 0 { channel.granted[i] == 0 } else { channel.granted[i] == h.plaintext }
+}
+
+fn on_control(channel: &mut Channel, h: &Header) -> bool
+    uses io
+{
+    let i = h.class as usize;
+    let empty = [0u8; 1];
+    let mut reply = Header {
+        kind: 1,
+        class: h.class,
+        binding: h.binding,
+        sequence: h.sequence,
+        plaintext: h.plaintext,
+    };
+    if h.kind == 1 {
+        if channel.next_out[i] == u64::MAX {
+            return false;
+        }
+        reply.kind = 2;
+        if !write_record(
+            channel.stream,
+            &channel.key,
+            &reply,
+            &channel.pending,
+            channel.pending_len,
+        ) {
+            return false;
+        }
+        channel.pending_len = 0;
+        channel.next_out[i] += 1;
+        return true;
+    }
+    if h.kind == 3 {
+        // Rust's local default idle timeout is five minutes; remote pings
+        // consume two burst tokens and replenish one per half-idle period.
+        let now = os_steady_ms();
+        if now < channel.ping_refill {
+            return false;
+        }
+        let periods = (now - channel.ping_refill) / 150000;
+        if periods > 0 {
+            let missing = 2 - channel.ping_tokens;
+            let refill = if periods > missing as i64 { missing } else { periods as u8 };
+            if refill > 0 {
+                channel.ping_tokens += refill;
+                channel.ping_refill += refill as i64 * 150000;
+            }
+        }
+        if channel.ping_tokens == 0 {
+            return false;
+        }
+        if channel.ping_tokens == 2 {
+            channel.ping_refill = now;
+        }
+        channel.ping_tokens -= 1;
+        channel.next_ping += 1;
+        reply.kind = 4;
+    } else {
+        channel.granted[i] = h.plaintext;
+    }
+    write_record(channel.stream, &channel.key, &reply, &empty, 0)
+}
+
+fn next_record(channel: &mut Channel, out: &mut [u8]) -> Option<Delivery>
+    uses io
+{
+    let mut prefix = [0u8; 4];
+    let read = read_all(channel.stream, &mut prefix, 4);
+    if !read || prefix != [0u8, 0, 0, 97] {
+        return None;
+    }
+    let mut bytes = [0u8; 97];
+    let read = read_all(channel.stream, &mut bytes, 97);
+    if !read {
+        return None;
+    }
+    let h = match credit_record::decode(&bytes) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if !accepts(&channel, &h) {
+        return None;
+    }
+    let used: usize = if h.kind == 2 { h.plaintext as usize } else { 0 };
+    if used > out.len() {
+        return None;
+    }
+    let mut nonce = [0u8; 12];
+    let mut sealed = [0u8; 65535];
+    let read = read_all(channel.stream, &mut nonce, 12);
+    if !read {
+        return None;
+    }
+    let read = read_all(channel.stream, &mut sealed, used + 16);
+    if !read {
+        return None;
+    }
+    let ad = aad(&bytes);
+    let n = os_chacha_open(&channel.key, &nonce, &ad, ad.len(), &sealed, used + 16, &mut out);
+    if n != used as i64 {
+        return None;
+    }
+    if h.kind == 2 {
+        let i = h.class as usize;
+        channel.granted[i] = 0;
+        channel.next_in[i] += 1;
+        return Some(Delivery { class: h.class, used: used });
+    }
+    let ok = on_control(&mut channel, &h);
+    if ok { Some(Delivery { class: h.class, used: 0 }) } else { None }
+}
+
+pub fn receive(channel: &mut Channel, out: &mut [u8]) -> Option<Delivery> {
+    // At most six outstanding inbound requests and one outgoing request.
+    // A control-only flood must not hold the application indefinitely.
+    let mut controls: usize = 0;
+    while controls < 128
+        invariant controls <= 128
+        decreases 128 - controls
+    {
+        let record = next_record(&mut channel, &mut out);
+        match record {
+            Some(d) => {
+                if d.used > 0 {
+                    return Some(d);
+                }
+            },
+            None => {
+                let ignored = close(&mut channel);
+                return None;
+            },
+        }
+        controls += 1;
+    }
+    let ignored = close(&mut channel);
+    None
+}
+
+pub fn inactive() -> Channel {
+    Channel {
+        stream: -1,
+        key: [0u8; 32],
+        incoming: [0u8; 32],
+        outgoing: [0u8; 32],
+        maximum: [0u64; 6],
+        next_in: [1u64; 6],
+        next_out: [1u64; 6],
+        granted: [0u64; 6],
+        pending_class: 0,
+        pending_len: 0,
+        pending: [0u8; 65519],
+        next_ping: 1,
+        ping_refill: 0,
+        ping_tokens: 0,
+    }
+}

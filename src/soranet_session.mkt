@@ -1,0 +1,1262 @@
+use sha3::Algorithm;
+use delegation::Verified;
+
+fn put(dst: &mut [u8], at: usize, src: &[u8], start: usize, n: usize) -> usize {
+    if at > dst.len() || n > dst.len() - at || start > src.len() || n > src.len() - start {
+        return usize::MAX;
+    }
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        dst[at + i] = src[start + i];
+        i += 1;
+    }
+    at + n
+}
+fn same(a: &[u8], off: usize, b: &[u8], n: usize) -> bool {
+    if off > a.len() || n > a.len() - off || n > b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        diff |= a[off + i] ^ b[i];
+        i += 1;
+    }
+    diff == 0
+}
+fn be64(value: u64) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        out[7 - i] = ((value >> (i as u32 * 8)) & 255) as u8;
+        i += 1;
+    }
+    out
+}
+fn length16(buffer: &[u8], at: usize) -> usize {
+    ((buffer[at] as usize) << 8) | (buffer[at + 1] as usize)
+}
+fn marked(domain: &[u8], data: &[u8], used: usize) -> [u8; 32] {
+    let mut h = blake2::start();
+    let mut i: usize = 0;
+    while i < domain.len()
+        decreases domain.len() - i
+    {
+        let ok = blake2::push(&mut h, domain[i]);
+        i += 1;
+    }
+    i = 0;
+    while i < used
+        decreases used - i
+    {
+        let ok = blake2::push(&mut h, data[i]);
+        i += 1;
+    }
+    let mut digest = blake2::finish(&h);
+    digest[31] |= 1;
+    digest
+}
+fn digest3(data: &[u8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    let ok = sha3::digest(Algorithm::Sha3_256, &data, &mut out);
+    out
+}
+fn h3_prefix(h: &mut sha3::Hasher, data: &[u8], n: usize) {
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        let octet = [data[i]];
+        sha3::update(&mut h, &octet);
+        i += 1;
+    }
+}
+fn h3_field(h: &mut sha3::Hasher, data: &[u8], n: usize) {
+    let length = be64(n as u64);
+    sha3::update(&mut h, &length);
+    h3_prefix(&mut h, &data, n);
+}
+fn h3_final(h: &sha3::Hasher) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    let ok = sha3::finalize(&h, &mut out);
+    out
+}
+fn hmac_ctx(key: &[u8; 32], pad: u8) -> sha3::Hasher {
+    let mut h = sha3::new(Algorithm::Sha3_256);
+    let mut block = [pad; 136];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        block[i] ^= key[i];
+        i += 1;
+    }
+    sha3::update(&mut h, &block);
+    h
+}
+fn hmac_end(key: &[u8; 32], inner: &sha3::Hasher) -> [u8; 32] {
+    let d = h3_final(&inner);
+    let mut out = hmac_ctx(&key, 92);
+    sha3::update(&mut out, &d);
+    h3_final(&out)
+}
+fn expand_one(prk: &[u8; 32], label: &[u8]) -> [u8; 32] {
+    let mut h = hmac_ctx(&prk, 54);
+    let counter = [1u8];
+    sha3::update(&mut h, &label);
+    sha3::update(&mut h, &counter);
+    hmac_end(&prk, &h)
+}
+fn tx(fd: i64, b: &[u8], used: usize) -> bool
+    uses io
+{
+    if used > b.len() {
+        return false;
+    }
+    let mut p: usize = 0;
+    while p < used
+        decreases used - p
+    {
+        let n = os_write(fd, &b, p, used - p);
+        if n <= 0 || n as usize > used - p {
+            return false;
+        }
+        p += n as usize;
+    }
+    true
+}
+fn rx(fd: i64, b: &mut [u8], used: usize) -> bool
+    uses io
+{
+    if used > b.len() {
+        return false;
+    }
+    let mut p: usize = 0;
+    while p < used
+        decreases used - p
+    {
+        let n = os_read(fd, &mut b, p, used - p);
+        if n <= 0 || n as usize > used - p {
+            return false;
+        }
+        p += n as usize;
+    }
+    true
+}
+fn send_frame(fd: i64, b: &[u8], used: usize) -> bool
+    uses io
+{
+    if used > 65535 || used > b.len() {
+        return false;
+    }
+    let prefix = [(used >> 8) as u8, (used & 255) as u8];
+    if !tx(fd, &prefix, 2) {
+        return false;
+    }
+    tx(fd, &b, used)
+}
+fn read_frame(fd: i64, b: &mut [u8]) -> usize
+    uses io
+{
+    let mut prefix = [0u8; 2];
+    let ok = rx(fd, &mut prefix, 2);
+    if !ok {
+        return 0;
+    }
+    let n = length16(&prefix, 0);
+    let got = rx(fd, &mut b, n);
+    if !got {
+        return 0;
+    }
+    n
+}
+struct Client {
+    nonce: [u8; 32],
+    ephemeral: [u8; 32],
+    fixed: [u8; 32],
+    kem: [u8; 64],
+    hello: [u8; 2048],
+}
+const DEFAULT_DESCRIPTOR_COMMIT: [u8; 32] = [
+    118,
+    208,
+    244,
+    245,
+    17,
+    57,
+    30,
+    101,
+    72,
+    230,
+    249,
+    200,
+    15,
+    48,
+    237,
+    97,
+    196,
+    203,
+    187,
+    152,
+    181,
+    236,
+    236,
+    146,
+    45,
+    138,
+    246,
+    114,
+    51,
+    242,
+    31,
+    31,
+];
+const DEFAULT_CLIENT_CAPABILITIES: [u8; 40] = [
+    1,
+    1,
+    0,
+    2,
+    1,
+    1,
+    1,
+    2,
+    0,
+    2,
+    1,
+    1,
+    1,
+    4,
+    0,
+    2,
+    132,
+    5,
+    2,
+    2,
+    0,
+    2,
+    0,
+    4,
+    127,
+    16,
+    0,
+    4,
+    222,
+    173,
+    190,
+    239,
+    127,
+    17,
+    0,
+    4,
+    202,
+    254,
+    186,
+    190,
+];
+const DEFAULT_RELAY_CAPABILITIES: [u8; 73] = [
+    1,
+    1,
+    0,
+    2,
+    1,
+    1,
+    1,
+    2,
+    0,
+    2,
+    1,
+    1,
+    1,
+    3,
+    0,
+    32,
+    118,
+    208,
+    244,
+    245,
+    17,
+    57,
+    30,
+    101,
+    72,
+    230,
+    249,
+    200,
+    15,
+    48,
+    237,
+    97,
+    196,
+    203,
+    187,
+    152,
+    181,
+    236,
+    236,
+    146,
+    45,
+    138,
+    246,
+    114,
+    51,
+    242,
+    31,
+    31,
+    1,
+    4,
+    0,
+    2,
+    132,
+    5,
+    2,
+    1,
+    0,
+    1,
+    1,
+    2,
+    2,
+    0,
+    2,
+    0,
+    4,
+    127,
+    18,
+    0,
+    4,
+    18,
+    52,
+    86,
+    120,
+];
+
+fn nonconstant(b: &[u8]) -> bool {
+    let mut i: usize = 1;
+    while i < b.len()
+        decreases b.len() - i
+    {
+        if b[i] != b[0] {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+fn client_init(c: &mut Client) -> bool
+    uses io
+{
+    let r0 = os_random(&mut c.nonce, 32);
+    let r1 = os_random(&mut c.ephemeral, 32);
+    let r2 = os_random(&mut c.fixed, 32);
+    let r3 = os_random(&mut c.kem, 64);
+    if r0 != 0
+        || r1 != 0
+        || r2 != 0
+        || r3 != 0
+        || !nonconstant(&c.nonce)
+        || !nonconstant(&c.ephemeral)
+        || !nonconstant(&c.fixed)
+        || !nonconstant(&c.kem)
+        || same(&c.nonce, 0, &c.ephemeral, 32)
+        || same(&c.nonce, 0, &c.fixed, 32)
+        || same(&c.ephemeral, 0, &c.fixed, 32) {
+        return false;
+    }
+    let mut ep = [0u8; 32];
+    let mut st = [0u8; 32];
+    let mut kem = [0u8; 1184];
+    let a = os_x25519_public(&c.ephemeral, &mut ep);
+    let b = os_x25519_public(&c.fixed, &mut st);
+    let k = os_mlkem768_public(&c.kem, &mut kem);
+    if a != 32 || b != 32 || k != 1184 || same(&ep, 0, &st, 32) {
+        return false;
+    }
+    let caps = DEFAULT_CLIENT_CAPABILITIES;
+    let nonce = c.nonce;
+    c.hello[0] = 17;
+    c.hello[2] = 32;
+    let n = put(&mut c.hello, 3, &nonce, 0, 32);
+    c.hello[35] = 4;
+    c.hello[36] = 1;
+    c.hello[37] = 1;
+    let n = put(&mut c.hello, 38, &ep, 0, 32);
+    c.hello[71] = 32;
+    let n = put(&mut c.hello, 72, &st, 0, 32);
+    c.hello[104] = 4;
+    c.hello[105] = 160;
+    let n = put(&mut c.hello, 106, &kem, 0, 1184);
+    c.hello[1291] = 40;
+    let n = put(&mut c.hello, 1292, &caps, 0, 40);
+    true
+}
+fn admission(c: &Client, v: &Verified) -> [u8; 32] {
+    let domain = b"soranet.pow.admission_transcript.v1";
+    let len = be64(2048);
+    let mut buf = [0u8; 2112];
+    let p = put(&mut buf, 0, &domain, 0, domain.len());
+    let p = put(&mut buf, p, &len, 0, 8);
+    let p = put(&mut buf, p, &c.hello, 0, 2048);
+    let h = match blake3::hash(&buf, p) {
+        Some(h) => h,
+        None => {
+            return [0u8; 32];
+        }
+    };
+    let mut joined = [0u8; 64];
+    let a = put(&mut joined, 0, &h, 0, 32);
+    let b = put(&mut joined, 32, &v.delegation_binding, 0, 32);
+    let domain = b"iroha:p2p:soranet-admission:v5|";
+    marked(&domain, &joined, 64)
+}
+fn ticket(fd: i64, c: &Client, v: &Verified, config: &SessionConfig) -> bool
+    uses io
+{
+    if config.puzzle_memory < 4096
+        || config.puzzle_memory > 131072
+        || config.puzzle_time == 0
+        || config.puzzle_time > 8
+        || config.puzzle_lanes == 0
+        || config.puzzle_lanes > 16
+        || config.puzzle_difficulty == 0
+        || config.puzzle_difficulty > 32
+        || config.ticket_ttl <= config.min_ticket_ttl
+        || config.search_seconds == 0 {
+        return false;
+    }
+    let tr = admission(&c, &v);
+    let desc = DEFAULT_DESCRIPTOR_COMMIT;
+    let mut buf = [0u8; 256];
+    let tag = b"soranet.pow.ticket_binding.v1";
+    let len = be64(32);
+    let p = put(&mut buf, 0, &tag, 0, tag.len());
+    let p = put(&mut buf, p, &len, 0, 8);
+    let p = put(&mut buf, p, &desc, 0, 32);
+    let p = put(&mut buf, p, &len, 0, 8);
+    let p = put(&mut buf, p, &tr, 0, 32);
+    let p = put(&mut buf, p, &len, 0, 8);
+    let p = put(&mut buf, p, &tr, 0, 32);
+    let nonce = match blake3::hash(&buf, p) {
+        Some(h) => h,
+        None => {
+            return false;
+        }
+    };
+    let tag = b"soranet.pow.challenge.v1";
+    let p = put(&mut buf, 0, &tag, 0, tag.len());
+    let p = put(&mut buf, p, &desc, 0, 32);
+    let p = put(&mut buf, p, &tr, 0, 32);
+    let p = put(&mut buf, p, &tr, 0, 32);
+    let p = put(&mut buf, p, &nonce, 0, 32);
+    let mut prev = [0u8; 32];
+    let mut ticket_bytes = [0u8; 74];
+    ticket_bytes[0] = 1;
+    ticket_bytes[1] = config.puzzle_difficulty;
+    let n = put(&mut ticket_bytes, 10, &nonce, 0, 32);
+    let start = os_unix_seconds();
+    if start < 0 {
+        return false;
+    }
+    let mut tries: u64 = 0;
+    while tries < u64::MAX
+        decreases u64::MAX - tries
+    {
+        let now = os_unix_seconds();
+        if now < start || (now - start) as u64 >= config.search_seconds as u64 {
+            return false;
+        }
+        let exp = now as u64 + config.ticket_ttl as u64;
+        let expiry = be64(exp);
+        let end = put(&mut buf, p, &expiry, 0, 8);
+        let challenge = match blake3::hash(&buf, end) {
+            Some(h) => h,
+            None => {
+                return false;
+            }
+        };
+        let tag = b"soranet.pow.solution.v1";
+        let mut salt = [0u8; 55];
+        let n = put(&mut salt, 0, &tag, 0, tag.len());
+        let n = put(&mut salt, n, &challenge, 0, 32);
+        let mut sol = [0u8; 32];
+        let r = os_random(&mut sol, 32);
+        if r != 0 || !nonconstant(&sol) || same(&sol, 0, &prev, 32) || same(&sol, 0, &nonce, 32) {
+            return false;
+        }
+        prev = sol;
+        let mut d = [0u8; 32];
+        let r = os_argon2id(
+            &sol,
+            32,
+            &salt,
+            config.puzzle_memory,
+            config.puzzle_time,
+            config.puzzle_lanes,
+            &mut d,
+        );
+        if r != 32 {
+            return false;
+        }
+        let solved = os_unix_seconds();
+        if solved < now {
+            return false;
+        }
+        let mut i: u8 = 0;
+        let mut valid = true;
+        while i < config.puzzle_difficulty
+            decreases config.puzzle_difficulty - i
+        {
+            if (d[(i / 8) as usize] & (128u8 >> ((i % 8) as u32))) != 0 {
+                valid = false;
+            }
+            i += 1;
+        }
+        if valid && exp > solved as u64 + config.min_ticket_ttl as u64 {
+            let n = put(&mut ticket_bytes, 2, &expiry, 0, 8);
+            let n = put(&mut ticket_bytes, 42, &sol, 0, 32);
+            return send_frame(fd, &ticket_bytes, 74);
+        }
+        tries += 1;
+    }
+    false
+}
+// The first-release default capability vectors select NK2 and ML-KEM-768.
+fn relay_key(fd: i64, c: &Client, v: &Verified) -> Option<[u8; 32]>
+    uses io
+{
+    let mut msg = [0u8; 5120];
+    let size = read_frame(fd, &mut msg);
+    if size != 5120 || msg[0] != 18 {
+        return None;
+    }
+    let caps = DEFAULT_RELAY_CAPABILITIES;
+    let desc = DEFAULT_DESCRIPTOR_COMMIT;
+    if length16(&msg, 1) != 32
+        || length16(&msg, 35) != 32
+        || length16(&msg, 69) != 32
+        || length16(&msg, 103) != 73
+        || !same(&msg, 105, &caps, 73)
+        || length16(&msg, 178) != 32
+        || !same(&msg, 180, &desc, 32)
+        || length16(&msg, 212) != 1088
+        || length16(&msg, 1302) != 32
+        || length16(&msg, 1336) != 32
+        || msg[1370] != 1 {
+        return None;
+    }
+    let mut i: usize = 4744;
+    while i < size
+        decreases size - i
+    {
+        if msg[i] != 0 {
+            return None;
+        }
+        i += 1;
+    }
+    let mut ep = [0u8; 32];
+    let mut st = [0u8; 32];
+    let mut kem = [0u8; 1088];
+    let mut nonce = [0u8; 32];
+    let n = put(&mut ep, 0, &msg, 37, 32);
+    let n = put(&mut st, 0, &msg, 71, 32);
+    if same(&ep, 0, &st, 32) {
+        return None;
+    }
+    let n = put(&mut kem, 0, &msg, 214, 1088);
+    let n = put(&mut nonce, 0, &msg, 3, 32);
+    let mut h = sha3::new(Algorithm::Sha3_256);
+    let tag = b"soranet.transcript.v1";
+    sha3::update(&mut h, &tag);
+    let dh = digest3(&desc);
+    sha3::update(&mut h, &dh);
+    sha3::update(&mut h, &c.nonce);
+    sha3::update(&mut h, &nonce);
+    let caplen = [0u8, 0, 0, 40];
+    let clientcap = DEFAULT_CLIENT_CAPABILITIES;
+    let suites = [1u8, 1, 4];
+    sha3::update(&mut h, &caplen);
+    sha3::update(&mut h, &clientcap);
+    sha3::update(&mut h, &suites);
+    let tr = h3_final(&h);
+    if !same(&msg, 1338, &tr, 32) {
+        return None;
+    }
+    let mut h = sha3::new(Algorithm::Sha3_256);
+    let auth = b"soranet.handshake.relay-auth.v1";
+    let ver = [1u8];
+    let suite = [4u8];
+    let alpn = b"iroha-p2p/1";
+    let name = b"iroha-quic";
+    h3_field(&mut h, &auth, auth.len());
+    h3_field(&mut h, &ver, 1);
+    h3_field(&mut h, &ver, 1);
+    h3_field(&mut h, &suite, 1);
+    h3_field(&mut h, &c.hello, 2048);
+    h3_field(&mut h, &msg, 1370);
+    h3_field(&mut h, &tr, 32);
+    h3_field(&mut h, &v.transport, 32);
+    h3_field(&mut h, &v.mldsa65, 1952);
+    h3_field(&mut h, &v.certificate_digest, 32);
+    h3_field(&mut h, &alpn, alpn.len());
+    h3_field(&mut h, &name, name.len());
+    let auth_hash = h3_final(&h);
+    let mut edsig = [0u8; 64];
+    let mut pqsig = [0u8; 3309];
+    let n = put(&mut edsig, 0, &msg, 1371, 64);
+    let n = put(&mut pqsig, 0, &msg, 1435, 3309);
+    if !ed25519_dalek::verify_prime_order(&v.transport, &edsig, &auth_hash)
+        || os_mldsa65_verify(&v.mldsa65, &pqsig, &auth, &auth_hash, 32) != 1 {
+        return None;
+    }
+    let mut ee = [0u8; 32];
+    let mut es = [0u8; 32];
+    let mut se = [0u8; 32];
+    let mut pq = [0u8; 32];
+    let a = os_x25519_shared(&c.ephemeral, &ep, &mut ee);
+    let b = os_x25519_shared(&c.ephemeral, &st, &mut es);
+    let d = os_x25519_shared(&c.fixed, &ep, &mut se);
+    let k = os_mlkem768_decap(&c.kem, &kem, &mut pq);
+    if a != 32 || b != 32 || d != 32 || k != 32 {
+        let w = os_wipe(&mut ee);
+        let w = os_wipe(&mut es);
+        let w = os_wipe(&mut se);
+        let w = os_wipe(&mut pq);
+        return None;
+    }
+    let mut h = hmac_ctx(&tr, 54);
+    let ikm = b"soranet.session-key.ikm.v1";
+    let xx = b"soranet.handshake.x25519.xx.v1";
+    h3_field(&mut h, &ikm, ikm.len());
+    h3_field(&mut h, &xx, xx.len());
+    h3_field(&mut h, &ee, 32);
+    h3_field(&mut h, &es, 32);
+    h3_field(&mut h, &se, 32);
+    h3_field(&mut h, &pq, 32);
+    h3_field(&mut h, &tr, 32);
+    let w = os_wipe(&mut ee);
+    let w = os_wipe(&mut es);
+    let w = os_wipe(&mut se);
+    let w = os_wipe(&mut pq);
+    let mut prk = hmac_end(&tr, &h);
+    let tag = b"soranet.handshake.nk2.confirm.v1";
+    let check = expand_one(&prk, &tag);
+    if !same(&msg, 1304, &check, 32) {
+        let w = os_wipe(&mut prk);
+        return None;
+    }
+    let tag = b"soranet.handshake.nk2.session.v1";
+    let key = expand_one(&prk, &tag);
+    let w = os_wipe(&mut prk);
+    Some(key)
+}
+// Compact Norito arrays of u8 contain one single-byte field per element.
+// A Vec<u8> uses its little-endian u64 element count and a contiguous byte body.
+fn binding_array(out: &mut [u8], p: usize, raw: &[u8; 32]) -> usize {
+    out[p] = 64;
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        out[p + 1 + i * 2] = 1;
+        out[p + 2 + i * 2] = raw[i];
+        i += 1;
+    }
+    p + 65
+}
+fn key_vec(out: &mut [u8], p: usize, key: &[u8]) -> usize {
+    out[p] = (8 + key.len()) as u8;
+    out[p + 1] = key.len() as u8;
+    let mut i: usize = 2;
+    while i < 9
+        decreases 9 - i
+    {
+        out[p + i] = 0;
+        i += 1;
+    }
+    put(&mut out, p + 9, &key, 0, key.len())
+}
+fn signed_identity(
+    out: &mut [u8],
+    s: &Session,
+    v: &Verified,
+    net: &[u8; 32],
+    key: &[u8; 48],
+    tail: &[u8],
+    used: usize,
+) -> usize {
+    let tag = b"iroha:p2p:identity-binding:v1|";
+    let p = put(&mut out, 0, &tag, 0, tag.len());
+    out[p] = 32;
+    let p = put(&mut out, p + 1, &s.session_binding, 0, 32);
+    out[p] = 32;
+    let p = put(&mut out, p + 1, &net, 0, 32);
+    out[p] = 32;
+    let p = put(&mut out, p + 1, &v.delegation_binding, 0, 32);
+    out[p] = 66;
+    out[p + 1] = 1;
+    let p = binding_array(&mut out, p + 2, &s.transport_binding);
+    let p = key_vec(&mut out, p, &key);
+    put(&mut out, p, &tail, 0, used)
+}
+fn identities(fd: i64, config: &SessionConfig, v: &Verified, s: &Session) -> bool
+    uses io
+{
+    if config.local_tail_len == 0
+        || config.local_tail_len > 2048
+        || config.expected_caps_len == 0
+        || config.expected_caps_len > 2048 {
+        return false;
+    }
+    let dst = [1u8];
+    let aug = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_NUL_for signing messages";
+    let aad = b"Iroha3 AAD";
+    let mut signed = [0u8; 2400];
+    let sl = signed_identity(
+        &mut signed,
+        &s,
+        &v,
+        &config.network,
+        &config.local,
+        &config.local_tail,
+        config.local_tail_len,
+    );
+    let mut sig = [0u8; 96];
+    let r = os_bls_sign(&config.secret, &signed, sl, &dst, &aug, &mut sig);
+    if r != 96 {
+        return false;
+    }
+    let mut message = [0u8; 2304];
+    message[0] = 255;
+    message[1] = 1;
+    message[2] = 32;
+    let p = put(&mut message, 3, &config.network, 0, 32);
+    let p = key_vec(&mut message, p, &config.local);
+    let p = key_vec(&mut message, p, &sig);
+    let p = put(&mut message, p, &config.local_tail, 0, config.local_tail_len);
+    let mut nonce = [0u8; 12];
+    let rng = os_random(&mut nonce, 12);
+    if rng != 0 || !nonconstant(&nonce) {
+        return false;
+    }
+    let mut body = [0u8; 2352];
+    let encrypted = os_chacha_seal(&s.key, &nonce, &aad, 10, &message, p, &mut body);
+    if encrypted != p as i64 + 16 {
+        return false;
+    }
+    let mut wire = [0u8; 2400];
+    let n = put(&mut wire, 0, &nonce, 0, 12);
+    let n = put(&mut wire, n, &body, 0, encrypted as usize);
+    if !send_frame(fd, &wire, n) {
+        return false;
+    }
+    let n = read_frame(fd, &mut wire);
+    if n < 28 || n > 2380 {
+        return false;
+    }
+    let r = put(&mut nonce, 0, &wire, 0, 12);
+    let r = put(&mut body, 0, &wire, 12, n - 12);
+    let size = os_chacha_open(&s.key, &nonce, &aad, 10, &body, n - 12, &mut message);
+    if size != n as i64 - 28
+        || size as usize != 197 + config.expected_caps_len
+        || message[0] != 255
+        || message[1] != 1
+        || message[2] != 32
+        || !same(&message, 3, &config.network, 32) {
+        return false;
+    }
+    // Compare the encoded public key (including both length fields) before verifying.
+    let mut template = [0u8; 57];
+    let n = key_vec(&mut template, 0, &config.peer);
+    if !same(&message, 35, &template, 57) || message[92] != 104 || message[93] != 96 {
+        return false;
+    }
+    let zero = [0u8; 7];
+    if !same(&message, 94, &zero, 7)
+        || !same(&message, 197, &config.expected_caps, config.expected_caps_len) {
+        return false;
+    }
+    let n = put(&mut sig, 0, &message, 101, 96);
+    let sl = signed_identity(
+        &mut signed,
+        &s,
+        &v,
+        &config.network,
+        &config.peer,
+        &config.expected_caps,
+        config.expected_caps_len,
+    );
+    bls_min_pk::verify_prefix(&config.peer, &signed, sl, &sig, &dst, &aug)
+}
+
+fn negotiate(fd: i64, c: &mut Client, v: &Verified, config: &SessionConfig) -> Option<[u8; 32]>
+    uses io
+{
+    let ok = client_init(&mut c);
+    if !ok || !ticket(fd, &c, &v, &config) || !send_frame(fd, &c.hello, 2048) {
+        return None;
+    }
+    relay_key(fd, &c, &v)
+}
+
+pub fn connect(fd: i64, config: &SessionConfig, out: &mut Session) -> bool {
+    let mut der = [0u8; 16384];
+    let size = os_tls_peer_der(fd, &mut der);
+    if size <= 0 || size > 16384 {
+        return false;
+    }
+    let empty = [0u8; 0];
+    let observed = marked(&empty, &der, size as usize);
+    let mut challenge = [0u8; 32];
+    let r = os_random(&mut challenge, 32);
+    if r != 0 {
+        return false;
+    }
+    let header = match delegation::preface(&challenge, &observed) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    if !tx(fd, &header, 70) {
+        return false;
+    }
+    let mut ack = [0u8; 5];
+    let got = rx(fd, &mut ack, 5);
+    if !got || !same(&header, 0, &ack, 5) {
+        return false;
+    }
+    let mut framebytes = [0u8; 4525];
+    let used = read_frame(fd, &mut framebytes);
+    let v = match delegation::verify(
+        &framebytes,
+        used,
+        &config.network,
+        &config.peer,
+        &challenge,
+        &observed,
+    ) {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+    let mut c = Client {
+        nonce: [0u8; 32],
+        ephemeral: [0u8; 32],
+        fixed: [0u8; 32],
+        kem: [0u8; 64],
+        hello: [0u8; 2048],
+    };
+    let derived = negotiate(fd, &mut c, &v, &config);
+    let wiped = os_wipe(&mut c.ephemeral);
+    let wiped = os_wipe(&mut c.fixed);
+    let wiped = os_wipe(&mut c.kem);
+    let mut key = match derived {
+        Some(v) => v,
+        None => {
+            return false;
+        }
+    };
+
+    let domain = b"iroha:p2p:session-binding:v1|";
+    let mut s = Session {
+        key: key,
+        session_binding: marked(&domain, &key, 32),
+        transport_binding: observed,
+    };
+    let wiped = os_wipe(&mut key);
+    let ok = identities(fd, &config, &v, &s);
+    if ok {
+        out.key = s.key;
+        out.session_binding = s.session_binding;
+        out.transport_binding = s.transport_binding;
+    }
+    let wiped = os_wipe(&mut s.key);
+    ok
+}
+
+// Rust HandshakeIdentityBindingV1::encode() for public deterministic test inputs.
+#[test]
+fn rust_identity_preimage_layout() {
+    let state = Session {
+        key: [0u8; 32],
+        session_binding: [11u8; 32],
+        transport_binding: [33u8; 32],
+    };
+    let delegation = Verified {
+        transport: [0u8; 32],
+        mldsa65: [0u8; 1952],
+        certificate_digest: [0u8; 32],
+        delegation_binding: [22u8; 32],
+    };
+    let network: [u8; 32] = [
+        237,
+        18,
+        229,
+        190,
+        100,
+        104,
+        52,
+        244,
+        107,
+        62,
+        90,
+        36,
+        206,
+        91,
+        150,
+        176,
+        111,
+        250,
+        162,
+        248,
+        175,
+        99,
+        19,
+        203,
+        110,
+        70,
+        147,
+        175,
+        70,
+        85,
+        208,
+        143,
+    ];
+    let key = [44u8; 48];
+    let tail: [u8; 48] = [
+        14,
+        0,
+        0,
+        0,
+        0,
+        9,
+        5,
+        4,
+        127,
+        0,
+        0,
+        1,
+        2,
+        179,
+        140,
+        4,
+        0,
+        0,
+        0,
+        0,
+        8,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        8,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        4,
+        1,
+        0,
+        1,
+        0,
+        4,
+        1,
+        1,
+        1,
+        0,
+    ];
+    let expected: [u8; 271] = [
+        32,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        11,
+        32,
+        237,
+        18,
+        229,
+        190,
+        100,
+        104,
+        52,
+        244,
+        107,
+        62,
+        90,
+        36,
+        206,
+        91,
+        150,
+        176,
+        111,
+        250,
+        162,
+        248,
+        175,
+        99,
+        19,
+        203,
+        110,
+        70,
+        147,
+        175,
+        70,
+        85,
+        208,
+        143,
+        32,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        22,
+        66,
+        1,
+        64,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        1,
+        33,
+        56,
+        48,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        44,
+        14,
+        0,
+        0,
+        0,
+        0,
+        9,
+        5,
+        4,
+        127,
+        0,
+        0,
+        1,
+        2,
+        179,
+        140,
+        4,
+        0,
+        0,
+        0,
+        0,
+        8,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        8,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        4,
+        1,
+        0,
+        1,
+        0,
+        4,
+        1,
+        1,
+        1,
+        0,
+    ];
+    let mut out = [0u8; 512];
+    let n = signed_identity(&mut out, &state, &delegation, &network, &key, &tail, tail.len());
+    let tag = b"iroha:p2p:identity-binding:v1|";
+    assert (n == tag.len() + expected.len());
+    let tag_ok = same(&out, 0, &tag, tag.len());
+    let bytes_ok = same(&out, tag.len(), &expected, expected.len());
+    assert tag_ok;
+    assert bytes_ok;
+}

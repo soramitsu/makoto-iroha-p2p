@@ -1,0 +1,168 @@
+// Loopback conformance for the post-identity stream. Rust supplies the peer.
+fn main() -> u8
+    uses io
+{
+    let mut port_text = [0u8; 5];
+    let n = os_arg(1, &mut port_text);
+    if n < 1 || n > 5 {
+        return 1;
+    }
+    let mut i: usize = 0;
+    let mut port: u32 = 0;
+    while i < n as usize
+        decreases n as usize - i
+    {
+        if port_text[i] < 48 || port_text[i] > 57 {
+            return 1;
+        }
+        port = port * 10 + (port_text[i] - 48) as u32;
+        i += 1;
+    }
+    if port == 0 || port > 65535 {
+        return 1;
+    }
+    let host = b"127.0.0.1";
+    let fd = os_connect(&host, 9, port as u16, 5000);
+    if fd < 0 {
+        return 2;
+    }
+    let net = [161u8; 32];
+    let key = [9u8; 32];
+    let s = [51u8; 32];
+    let t = [85u8; 32];
+    let a: [u8; 48] = [
+        180,
+        37,
+        193,
+        246,
+        108,
+        150,
+        168,
+        185,
+        66,
+        88,
+        51,
+        160,
+        35,
+        173,
+        143,
+        189,
+        150,
+        116,
+        127,
+        44,
+        55,
+        193,
+        105,
+        252,
+        157,
+        179,
+        231,
+        48,
+        245,
+        188,
+        25,
+        69,
+        23,
+        9,
+        153,
+        186,
+        46,
+        226,
+        69,
+        95,
+        153,
+        63,
+        198,
+        66,
+        177,
+        23,
+        241,
+        59,
+    ];
+    let b: [u8; 48] = [
+        173,
+        108,
+        10,
+        152,
+        214,
+        132,
+        132,
+        112,
+        14,
+        143,
+        105,
+        20,
+        61,
+        2,
+        173,
+        92,
+        99,
+        5,
+        74,
+        203,
+        149,
+        147,
+        83,
+        255,
+        166,
+        76,
+        91,
+        97,
+        120,
+        57,
+        0,
+        144,
+        213,
+        170,
+        199,
+        138,
+        80,
+        191,
+        132,
+        153,
+        186,
+        163,
+        47,
+        151,
+        151,
+        3,
+        123,
+        135,
+    ];
+    let op = credit_session::open(fd, &key, &s, &t, &net, &a, &b);
+    let mut channel = match op {
+        Some(c) => c,
+        None => {
+            let ignored = os_close(fd);
+            return 3;
+        }
+    };
+    let req = b"request";
+    let sent = credit_session::send(&mut channel, 4, &req, req.len());
+    if !sent {
+        return 4;
+    }
+    let mut bytes = [0u8; 65519];
+    let read = credit_session::receive(&mut channel, &mut bytes);
+    let item = match read {
+        Some(v) => v,
+        None => {
+            return 5;
+        }
+    };
+    if item.class != 4 || item.used != 65519 {
+        return 6;
+    }
+    let mut at: usize = 0;
+    while at < item.used
+        decreases item.used - at
+    {
+        if bytes[at] != (at % 251) as u8 {
+            return 7;
+        }
+        at += 1;
+    }
+    let ok = credit_session::close(&mut channel);
+    if ok { 0 } else { 8 }
+}
