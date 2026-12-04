@@ -624,7 +624,7 @@ fn relay_key(fd: i64, c: &Client, v: &Verified) -> Option<[u8; 32]>
     let n = put(&mut edsig, 0, &msg, 1371, 64);
     let n = put(&mut pqsig, 0, &msg, 1435, 3309);
     if !ed25519_dalek::verify_prime_order(&v.transport, &edsig, &auth_hash)
-        || os_mldsa65_verify(&v.mldsa65, &pqsig, &auth, &auth_hash, 32) != 1 {
+        || !mldsa65::verify(&v.mldsa65, &auth_hash, 32, &auth, auth.len(), &pqsig) {
         return None;
     }
     let mut ee = [0u8; 32];
