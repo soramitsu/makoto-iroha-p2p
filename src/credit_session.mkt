@@ -138,9 +138,9 @@ fn seal_and_write(
     if rand != 0 || nonce == [0u8; 12] {
         return false;
     }
-    let size = os_chacha_seal(&key, &nonce, &ad, ad.len(), &plain, used, &mut sealed);
+    let size = chacha20poly1305::seal(&key, &nonce, &ad, ad.len(), &plain, used, &mut sealed);
     let prefix = [0u8, 0, 0, 97];
-    if size != (used + 16) as i64 {
+    if size != Some(used + 16) {
         return false;
     }
     write_all(fd, &prefix, 4)
@@ -168,9 +168,9 @@ fn write_offer(fd: i64, key: &[u8; 32], ad: &[u8], offer: &[u8; 304]) -> bool
         return false;
     }
     let mut sealed = [0u8; 320];
-    let n = os_chacha_seal(&key, &nonce, &ad, 465, &offer, 304, &mut sealed);
+    let n = chacha20poly1305::seal(&key, &nonce, &ad, 465, &offer, 304, &mut sealed);
     let prefix = [0u8, 0, 1, 76];
-    n == 320
+    n == Some(320usize)
         && write_all(fd, &prefix, 4)
         && write_all(fd, &nonce, 12)
         && write_all(fd, &sealed, 320)
@@ -193,8 +193,8 @@ fn read_offer(fd: i64, key: &[u8; 32], ad: &[u8], offer: &mut [u8; 304]) -> bool
     if !read {
         return false;
     }
-    let n = os_chacha_open(&key, &nonce, &ad, 465, &sealed, 320, &mut offer);
-    n == 304
+    let n = chacha20poly1305::open(&key, &nonce, &ad, 465, &sealed, 320, &mut offer);
+    n == Some(304usize)
 }
 
 pub fn open(
@@ -533,8 +533,8 @@ fn open_record(
     if !read {
         return false;
     }
-    let n = os_chacha_open(&key, &nonce, &ad, ad.len(), &sealed, used + 16, &mut out);
-    n == used as i64
+    let n = chacha20poly1305::open(&key, &nonce, &ad, ad.len(), &sealed, used + 16, &mut out);
+    n == Some(used)
 }
 
 fn next_record(channel: &mut Channel, out: &mut [u8]) -> Option<Delivery>

@@ -741,13 +741,13 @@ fn identities(fd: i64, config: &SessionConfig, v: &Verified, s: &Session) -> boo
         return false;
     }
     let mut body = [0u8; 2352];
-    let encrypted = os_chacha_seal(&s.key, &nonce, &aad, 10, &message, p, &mut body);
-    if encrypted != p as i64 + 16 {
+    let encrypted = chacha20poly1305::seal(&s.key, &nonce, &aad, 10, &message, p, &mut body);
+    if encrypted != Some(p + 16) {
         return false;
     }
     let mut wire = [0u8; 2400];
     let n = put(&mut wire, 0, &nonce, 0, 12);
-    let n = put(&mut wire, n, &body, 0, encrypted as usize);
+    let n = put(&mut wire, n, &body, 0, p + 16);
     if !send_frame(fd, &wire, n) {
         return false;
     }
@@ -757,9 +757,9 @@ fn identities(fd: i64, config: &SessionConfig, v: &Verified, s: &Session) -> boo
     }
     let r = put(&mut nonce, 0, &wire, 0, 12);
     let r = put(&mut body, 0, &wire, 12, n - 12);
-    let size = os_chacha_open(&s.key, &nonce, &aad, 10, &body, n - 12, &mut message);
-    if size != n as i64 - 28
-        || size as usize != 197 + config.expected_caps_len
+    let size = chacha20poly1305::open(&s.key, &nonce, &aad, 10, &body, n - 12, &mut message);
+    if size != Some(n - 28)
+        || n - 28 != 197 + config.expected_caps_len
         || message[0] != 255
         || message[1] != 1
         || message[2] != 32
