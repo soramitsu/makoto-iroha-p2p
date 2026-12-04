@@ -121,7 +121,7 @@ fn check(wire: &mut [u8]) -> u8
         profiles: profile_identity::empty_profiles(),
         confidential_enabled: false,
         assume_valid: true,
-        sm_enabled: false,
+        sm_enabled: true,
         sm_preview: false,
     };
     if mode[0] == 49 {

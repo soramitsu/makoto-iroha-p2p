@@ -10,7 +10,7 @@ native executable. Provide an existing disposable observer-role config, its orig
 signed genesis and a trusted remote. The Rust public-input reader uses the same ordinary
 config, signed fee policies, lane manifests, release catalog and confidential policy as
 the validator. It exports the independent public policy inputs before either implementation
-emits MKP1 bytes. The Rust exporter and native encoder each build two identity records. The local nonvoter declares empty host profiles, disabled SM helpers and confidential observer mode. The pinned validator keeps its complete release capabilities. The native process runs with an empty PATH. It reads the projected operator
+emits MKP1 bytes. The Rust exporter and native encoder each build two identity records. The local nonvoter declares empty host profiles, SM2 signature verification and confidential observer mode. The pinned validator keeps its complete release capabilities. The native process runs with an empty PATH. It reads the projected operator
 config and verifies the genesis issuer and every member before deriving its epoch, native
 configuration and instance identity. The runner checks the complete profile, altered original
 and header pins, issuer, validator-as-observer, duplicate endpoint identity, short output
