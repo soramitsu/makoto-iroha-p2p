@@ -2,6 +2,8 @@
 
 The `iroha_p2p` Kamotsu library implements the outgoing TCP/TLS observer path to an Iroha 3 validator. Makoto owns the SoraNet V5 handshake, peer authentication, receive-credit negotiation and record processing. The checked native host supplies sockets, TLS 1.3, entropy and private BLS signing.
 
+Receive-credit records use the cipher's declared nonce and tag geometry. The Makoto `aead` library checks the sealed buffer capacity and the byte count in the length-prefixed geometry offer.
+
 The [X25519 library](https://github.com/soramitsu/makoto-x25519-dalek) derives both client public keys and the three Diffie–Hellman shared secrets for the hybrid handshake. The session rejects a noncontributory exchange before key derivation.
 
 The [ML-KEM library](https://github.com/soramitsu/makoto-ml-kem) derives the observer’s ML-KEM-768 public key and decapsulates the validator’s ciphertext. The session checks the public key and relay ciphertext with the SoraNet provider before use, including the provider’s all-zero ciphertext rejection. Both the curve exchange and the KEM contribute to the session key.

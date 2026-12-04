@@ -126,6 +126,13 @@ fn seal_and_write(
         || (header.kind != 2 && used != 0) {
         return false;
     }
+    let geometry = chacha20poly1305::geometry();
+    let sealed_len = match aead::postfix_len(&geometry, used, sealed.len()) {
+        Some(n) => n,
+        None => {
+            return false;
+        }
+    };
     let bytes = match credit_record::encode(&header) {
         Some(v) => v,
         None => {
@@ -140,13 +147,13 @@ fn seal_and_write(
     }
     let size = chacha20poly1305::seal(&key, &nonce, &ad, ad.len(), &plain, used, &mut sealed);
     let prefix = [0u8, 0, 0, 97];
-    if size != Some(used + 16) {
+    if size != Some(sealed_len) {
         return false;
     }
     write_all(fd, &prefix, 4)
         && write_all(fd, &bytes, 97)
         && write_all(fd, &nonce, 12)
-        && write_all(fd, &sealed, used + 16)
+        && write_all(fd, &sealed, sealed_len)
 }
 
 fn local_offer() -> receive_credit::Offer {
@@ -159,6 +166,31 @@ fn local_offer() -> receive_credit::Offer {
     }
 }
 
+// The offer has a big-endian u32 length covering nonce, ciphertext and postfix tag.
+fn offer_prefix(plaintext: usize) -> Option<[u8; 4]> {
+    let geometry = chacha20poly1305::geometry();
+    let length = match aead::record_len(&geometry, plaintext, 4294967295) {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    Some([
+        (length >> 24) as u8,
+        ((length >> 16) & 255) as u8,
+        ((length >> 8) & 255) as u8,
+        (length & 255) as u8,
+    ])
+}
+
+#[test]
+fn offer_length_prefix_covers_nonce_and_tag() {
+    let body = offer_prefix(304);
+    assert body == Some([0u8, 0, 1, 76]);
+    let overflow = offer_prefix(4294967295);
+    assert overflow == None;
+}
+
 fn write_offer(fd: i64, key: &[u8; 32], ad: &[u8], offer: &[u8; 304]) -> bool
     uses io
 {
@@ -169,7 +201,12 @@ fn write_offer(fd: i64, key: &[u8; 32], ad: &[u8], offer: &[u8; 304]) -> bool
     }
     let mut sealed = [0u8; 320];
     let n = chacha20poly1305::seal(&key, &nonce, &ad, 465, &offer, 304, &mut sealed);
-    let prefix = [0u8, 0, 1, 76];
+    let prefix = match offer_prefix(offer.len()) {
+        Some(p) => p,
+        None => {
+            return false;
+        }
+    };
     n == Some(320usize)
         && write_all(fd, &prefix, 4)
         && write_all(fd, &nonce, 12)
@@ -180,7 +217,8 @@ fn read_offer(fd: i64, key: &[u8; 32], ad: &[u8], offer: &mut [u8; 304]) -> bool
 {
     let mut prefix = [0u8; 4];
     let read = read_all(fd, &mut prefix, 4);
-    if !read || prefix != [0u8, 0, 1, 76] {
+    let expected = offer_prefix(offer.len());
+    if !read || expected != Some(prefix) {
         return false;
     }
     let mut nonce = [0u8; 12];
@@ -521,19 +559,26 @@ fn open_record(
 ) -> bool
     uses io
 {
-    if used > LIMIT || used + 16 > sealed.len() || used > out.len() {
+    if used > LIMIT || used > out.len() {
         return false;
     }
+    let geometry = chacha20poly1305::geometry();
+    let sealed_len = match aead::postfix_len(&geometry, used, sealed.len()) {
+        Some(n) => n,
+        None => {
+            return false;
+        }
+    };
     let mut nonce = [0u8; 12];
     let read = read_all(fd, &mut nonce, 12);
     if !read {
         return false;
     }
-    let read = read_all(fd, &mut sealed, used + 16);
+    let read = read_all(fd, &mut sealed, sealed_len);
     if !read {
         return false;
     }
-    let n = chacha20poly1305::open(&key, &nonce, &ad, ad.len(), &sealed, used + 16, &mut out);
+    let n = chacha20poly1305::open(&key, &nonce, &ad, ad.len(), &sealed, sealed_len, &mut out);
     n == Some(used)
 }
 
