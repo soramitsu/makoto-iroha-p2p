@@ -23,6 +23,8 @@ The [record cipher](https://github.com/soramitsu/makoto-chacha20poly1305) encryp
 
 The observer advertises six receive classes in the wire order Safety, Lane, Payload, Control, BlockSync and Low. Incoming ciphertext and maximum-size payloads use bounded, call-scoped heap buffers. A pending outbound payload above 2,048 bytes is retained in an anonymous temporary file until the matching grant arrives. It grants at most one incoming message per class, and accepts at most 524,288 bytes of plaintext per record. Each outgoing payload must also fit the remote class maximum. Receive buffers must accommodate the admitted payload. The observer responds to authenticated health pings and bounds control-only traffic. Its five-minute local idle interval matches the Rust default. This package supports client-initiated TCP/TLS sessions using the default first-release handshake suite and a BLS-normal identity on each side.
 
+The `iroha_config` package validates the effective ticket lifetime and Argon2 policy as the profile is opened. Every session checks this policy before reading the remote certificate.
+
 ## Codecs
 
 `receive_credit::encode` returns the 304-byte compact Norito geometry offer. `receive_credit::decode` checks the exact frame, including schema, checksum, version, writer flags, class order and budgets. Each class needs positive count and plaintext capacity. Primary capacity includes 580 bytes of envelope overhead. Safety needs private capacity for three maximum messages. BlockSync and Low declare zero private capacity.
@@ -31,13 +33,10 @@ The observer advertises six receive classes in the wire order Safety, Lane, Payl
 
 ## Use with Kamotsu
 
-Use the Makoto source workspace's sibling packages, or fetch the repositories into a common parent directory.
+Fetch the package and its transitive dependencies at the signed revisions recorded in the [Makoto library catalog](https://github.com/soramitsu/makoto/blob/codex/iroha3-observer-libraries/libraries/sources.toml). From that Makoto checkout, run the following command.
 
 ```sh
-for lib in iroha_p2p argon2 blake2 blake3 blst getrandom zeroize ml_dsa ml_kem soranet_pq module_lattice chacha20 chacha20poly1305 poly1305 x25519_dalek curve25519_dalek ed25519 ed25519_dalek keccak norito sha2 sha3 simdutf8; do
-    repo=$(printf '%s' "$lib" | tr '_' '-')
-    git clone "https://github.com/soramitsu/makoto-$repo.git" "$lib"
-done
+python3 libraries/checkout.py
 ```
 
 A sibling consumer declares the source dependency and the native I/O capability.

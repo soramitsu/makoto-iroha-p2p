@@ -10,6 +10,7 @@ makoto = "0.1.0"
 modules = ["receive_credit", "credit_record", "credit_session", "delegation", "soranet_session"]
 
 [dependencies]
+iroha_config = { path = "../iroha_config" }
 aead = { path = "../aead" }
 argon2 = { path = "../argon2" }
 ml_dsa = { path = "../ml_dsa" }

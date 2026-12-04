@@ -414,18 +414,6 @@ fn admission(c: &Client, v: &Verified) -> [u8; 32] {
 fn ticket(fd: i64, c: &Client, v: &Verified, config: &SessionConfig) -> bool
     uses io
 {
-    if config.puzzle_memory < 4096
-        || config.puzzle_memory > 131072
-        || config.puzzle_time == 0
-        || config.puzzle_time > 8
-        || config.puzzle_lanes == 0
-        || config.puzzle_lanes > 16
-        || config.puzzle_difficulty == 0
-        || config.puzzle_difficulty > 32
-        || config.ticket_ttl <= config.min_ticket_ttl
-        || config.search_seconds == 0 {
-        return false;
-    }
     let mut empty = [0u8;0];
     if config.puzzle_memory == 4096 {
         let sent = ticket_work(fd, &c, &v, &config, &mut scratch_bytes(4194304), &mut empty);
@@ -825,7 +813,19 @@ fn negotiate(fd: i64, c: &mut Client, v: &Verified, config: &SessionConfig) -> O
     relay_key(fd, &c, &v)
 }
 
+pub fn valid_admission(config: &SessionConfig) -> bool {
+    // MKP1 carries the effective lifetime after the operator's skew constraint.
+    handshake_config::puzzle(config.puzzle_memory, config.puzzle_time, config.puzzle_lanes,
+        config.puzzle_difficulty as u16)
+        && handshake_config::ticket_window(config.ticket_ttl as u64, config.min_ticket_ttl as u64,
+            config.ticket_ttl as u64)
+        && config.search_seconds > 0
+}
+
 pub fn connect(fd: i64, config: &SessionConfig, out: &mut Session) -> bool {
+    if !valid_admission(&config) {
+        return false;
+    }
     let mut der = [0u8; 16384];
     let size = os_tls_peer_der(fd, &mut der);
     if size <= 0 || size > 16384 {
@@ -1299,4 +1299,26 @@ fn relay_checks_the_whole_provider_ciphertext() {
     let short = [1u8; 1301];
     let truncated = relay_ciphertext(&short, &mut kem);
     assert !truncated;
+}
+
+#[test]
+fn session_rejects_invalid_admission_before_network_io() {
+    let mut c = SessionConfig {
+        network: [0u8; 32], peer: [0u8; 48], local: [0u8; 48], secret: [0u8; 32],
+        local_tail: [0u8; 2048], local_tail_len: 0, expected_caps: [0u8; 2048], expected_caps_len: 0,
+        puzzle_memory: 65536, puzzle_time: 2, puzzle_lanes: 1, puzzle_difficulty: 6,
+        ticket_ttl: 300, min_ticket_ttl: 30, search_seconds: 5,
+    };
+    let ok = valid_admission(&c);
+    c.min_ticket_ttl = 0;
+    let zero_minimum = valid_admission(&c);
+    c.min_ticket_ttl = 300;
+    let expires_at_minimum = valid_admission(&c);
+    c.min_ticket_ttl = 30;
+    c.puzzle_difficulty = 33;
+    let unsupported_work = valid_admission(&c);
+    c.puzzle_difficulty = 1;
+    c.search_seconds = 0;
+    let no_deadline = valid_admission(&c);
+    assert ok && !zero_minimum && !expires_at_minimum && !unsupported_work && !no_deadline;
 }

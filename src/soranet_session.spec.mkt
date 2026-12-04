@@ -22,6 +22,8 @@ pub struct Session {
     pub session_binding: [u8; 32],
     pub transport_binding: [u8; 32],
 }
+/// Check the effective puzzle and minting policy carried by the observer's pinned profile.
+pub fn valid_admission(config: &SessionConfig) -> bool;
 /// Authenticate the peer over an already negotiated iroha-p2p/1 TLS stream.
 pub fn connect(fd: i64, config: &SessionConfig, out: &mut Session) -> bool
     uses io;
