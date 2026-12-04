@@ -12,6 +12,7 @@ modules = ["receive_credit", "credit_record", "credit_session", "delegation", "s
 [dependencies]
 argon2 = { path = "../argon2" }
 ml_dsa = { path = "../ml_dsa" }
+soranet_pq = { path = "../soranet_pq" }
 ml_kem = { path = "../ml_kem" }
 getrandom = { path = "../getrandom" }
 zeroize = { path = "../zeroize" }

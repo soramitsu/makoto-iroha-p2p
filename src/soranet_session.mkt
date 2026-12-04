@@ -371,7 +371,7 @@ fn client_init(c: &mut Client) -> bool
     let st = x25519_dalek::public_key(&c.fixed);
     let mut kem = [0u8; 1184];
     let k = mlkem768::public_key(&c.kem, &mut kem);
-    if !k || same(&ep, 0, &st, 32) {
+    if !k || !soranet_kem::public_key(1, &kem, kem.len()) || same(&ep, 0, &st, 32) {
         return false;
     }
     let caps = DEFAULT_CLIENT_CAPABILITIES;
@@ -540,6 +540,11 @@ fn ticket_work(fd: i64, c: &Client, v: &Verified, config: &SessionConfig, first:
     false
 }
 // The first-release default capability vectors select NK2 and ML-KEM-768.
+fn relay_ciphertext(msg: &[u8], kem: &mut [u8; 1088]) -> bool {
+    let used = put(&mut kem, 0, &msg, 214, 1088);
+    used == 1088 && soranet_kem::ciphertext(1, &kem, used)
+}
+
 fn relay_key(fd: i64, c: &Client, v: &Verified) -> Option<[u8; 32]>
     uses io
 {
@@ -581,7 +586,10 @@ fn relay_key(fd: i64, c: &Client, v: &Verified) -> Option<[u8; 32]>
     if same(&ep, 0, &st, 32) {
         return None;
     }
-    let n = put(&mut kem, 0, &msg, 214, 1088);
+    let valid_kem = relay_ciphertext(&msg, &mut kem);
+    if !valid_kem {
+        return None;
+    }
     let n = put(&mut nonce, 0, &msg, 3, 32);
     let mut h = sha3::new(Algorithm::Sha3_256);
     let tag = b"soranet.transcript.v1";
@@ -1274,4 +1282,21 @@ fn rust_identity_preimage_layout() {
     let bytes_ok = same(&out, tag.len(), &expected, expected.len());
     assert tag_ok;
     assert bytes_ok;
+}
+
+#[test]
+fn relay_checks_the_whole_provider_ciphertext() {
+    let mut msg = [0u8; 1303];
+    let mut kem = [0u8; 1088];
+    msg[213] = 1;
+    msg[1302] = 1;
+    let inert = relay_ciphertext(&msg, &mut kem);
+    assert !inert;
+    msg[1301] = 1;
+    let nonzero = relay_ciphertext(&msg, &mut kem);
+    assert nonzero;
+    assert (kem[1087] == 1);
+    let short = [1u8; 1301];
+    let truncated = relay_ciphertext(&short, &mut kem);
+    assert !truncated;
 }
