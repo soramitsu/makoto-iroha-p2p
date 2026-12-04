@@ -134,7 +134,7 @@ fn seal_and_write(
     };
     let ad = aad(&bytes);
     let mut nonce = [0u8; 12];
-    let rand = os_random(&mut nonce, 12);
+    let rand = getrandom::fill(&mut nonce);
     if rand != 0 || nonce == [0u8; 12] {
         return false;
     }
@@ -163,7 +163,7 @@ fn write_offer(fd: i64, key: &[u8; 32], ad: &[u8], offer: &[u8; 304]) -> bool
     uses io
 {
     let mut nonce = [0u8; 12];
-    let r = os_random(&mut nonce, 12);
+    let r = getrandom::fill(&mut nonce);
     if r != 0 || nonce == [0u8; 12] {
         return false;
     }

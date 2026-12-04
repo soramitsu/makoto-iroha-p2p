@@ -350,10 +350,10 @@ fn nonconstant(b: &[u8]) -> bool {
 fn client_init(c: &mut Client) -> bool
     uses io
 {
-    let r0 = os_random(&mut c.nonce, 32);
-    let r1 = os_random(&mut c.ephemeral, 32);
-    let r2 = os_random(&mut c.fixed, 32);
-    let r3 = os_random(&mut c.kem, 64);
+    let r0 = getrandom::fill(&mut c.nonce);
+    let r1 = getrandom::fill(&mut c.ephemeral);
+    let r2 = getrandom::fill(&mut c.fixed);
+    let r3 = getrandom::fill(&mut c.kem);
     if r0 != 0
         || r1 != 0
         || r2 != 0
@@ -370,8 +370,8 @@ fn client_init(c: &mut Client) -> bool
     let ep = x25519_dalek::public_key(&c.ephemeral);
     let st = x25519_dalek::public_key(&c.fixed);
     let mut kem = [0u8; 1184];
-    let k = os_mlkem768_public(&c.kem, &mut kem);
-    if k != 1184 || same(&ep, 0, &st, 32) {
+    let k = mlkem768::public_key(&c.kem, &mut kem);
+    if !k || same(&ep, 0, &st, 32) {
         return false;
     }
     let caps = DEFAULT_CLIENT_CAPABILITIES;
@@ -481,7 +481,7 @@ fn ticket(fd: i64, c: &Client, v: &Verified, config: &SessionConfig) -> bool
         let n = put(&mut salt, 0, &tag, 0, tag.len());
         let n = put(&mut salt, n, &challenge, 0, 32);
         let mut sol = [0u8; 32];
-        let r = os_random(&mut sol, 32);
+        let r = getrandom::fill(&mut sol);
         if r != 0 || !nonconstant(&sol) || same(&sol, 0, &prev, 32) || same(&sol, 0, &nonce, 32) {
             return false;
         }
@@ -617,12 +617,12 @@ fn relay_key(fd: i64, c: &Client, v: &Verified) -> Option<[u8; 32]>
     let a = x25519_dalek::agree(&c.ephemeral, &ep, &mut ee);
     let b = x25519_dalek::agree(&c.ephemeral, &st, &mut es);
     let d = x25519_dalek::agree(&c.fixed, &ep, &mut se);
-    let k = os_mlkem768_decap(&c.kem, &kem, &mut pq);
-    if !a || !b || !d || k != 32 {
-        let w = os_wipe(&mut ee);
-        let w = os_wipe(&mut es);
-        let w = os_wipe(&mut se);
-        let w = os_wipe(&mut pq);
+    let k = mlkem768::decapsulate(&c.kem, &kem, &mut pq);
+    if !a || !b || !d || !k {
+        let w = zeroize::bytes(&mut ee);
+        let w = zeroize::bytes(&mut es);
+        let w = zeroize::bytes(&mut se);
+        let w = zeroize::bytes(&mut pq);
         return None;
     }
     let mut h = hmac_ctx(&tr, 54);
@@ -635,20 +635,20 @@ fn relay_key(fd: i64, c: &Client, v: &Verified) -> Option<[u8; 32]>
     h3_field(&mut h, &se, 32);
     h3_field(&mut h, &pq, 32);
     h3_field(&mut h, &tr, 32);
-    let w = os_wipe(&mut ee);
-    let w = os_wipe(&mut es);
-    let w = os_wipe(&mut se);
-    let w = os_wipe(&mut pq);
+    let w = zeroize::bytes(&mut ee);
+    let w = zeroize::bytes(&mut es);
+    let w = zeroize::bytes(&mut se);
+    let w = zeroize::bytes(&mut pq);
     let mut prk = hmac_end(&tr, &h);
     let tag = b"soranet.handshake.nk2.confirm.v1";
     let check = expand_one(&prk, &tag);
     if !same(&msg, 1304, &check, 32) {
-        let w = os_wipe(&mut prk);
+        let w = zeroize::bytes(&mut prk);
         return None;
     }
     let tag = b"soranet.handshake.nk2.session.v1";
     let key = expand_one(&prk, &tag);
-    let w = os_wipe(&mut prk);
+    let w = zeroize::bytes(&mut prk);
     Some(key)
 }
 // Compact Norito arrays of u8 contain one single-byte field per element.
@@ -736,7 +736,7 @@ fn identities(fd: i64, config: &SessionConfig, v: &Verified, s: &Session) -> boo
     let p = key_vec(&mut message, p, &sig);
     let p = put(&mut message, p, &config.local_tail, 0, config.local_tail_len);
     let mut nonce = [0u8; 12];
-    let rng = os_random(&mut nonce, 12);
+    let rng = getrandom::fill(&mut nonce);
     if rng != 0 || !nonconstant(&nonce) {
         return false;
     }
@@ -809,7 +809,7 @@ pub fn connect(fd: i64, config: &SessionConfig, out: &mut Session) -> bool {
     let empty = [0u8; 0];
     let observed = marked(&empty, &der, size as usize);
     let mut challenge = [0u8; 32];
-    let r = os_random(&mut challenge, 32);
+    let r = getrandom::fill(&mut challenge);
     if r != 0 {
         return false;
     }
@@ -850,9 +850,9 @@ pub fn connect(fd: i64, config: &SessionConfig, out: &mut Session) -> bool {
         hello: [0u8; 2048],
     };
     let derived = negotiate(fd, &mut c, &v, &config);
-    let wiped = os_wipe(&mut c.ephemeral);
-    let wiped = os_wipe(&mut c.fixed);
-    let wiped = os_wipe(&mut c.kem);
+    let wiped = zeroize::bytes(&mut c.ephemeral);
+    let wiped = zeroize::bytes(&mut c.fixed);
+    let wiped = zeroize::bytes(&mut c.kem);
     let mut key = match derived {
         Some(v) => v,
         None => {
@@ -866,14 +866,14 @@ pub fn connect(fd: i64, config: &SessionConfig, out: &mut Session) -> bool {
         session_binding: marked(&domain, &key, 32),
         transport_binding: observed,
     };
-    let wiped = os_wipe(&mut key);
+    let wiped = zeroize::bytes(&mut key);
     let ok = identities(fd, &config, &v, &s);
     if ok {
         out.key = s.key;
         out.session_binding = s.session_binding;
         out.transport_binding = s.transport_binding;
     }
-    let wiped = os_wipe(&mut s.key);
+    let wiped = zeroize::bytes(&mut s.key);
     ok
 }
 
