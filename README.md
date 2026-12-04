@@ -25,6 +25,22 @@ The observer advertises six receive classes in the wire order Safety, Lane, Payl
 
 The `iroha_config` package validates the effective ticket lifetime and Argon2 policy as the profile is opened. Every session checks this policy before reading the remote certificate.
 
+## Public observer profile
+
+`profile_bootstrap::encode` writes the complete MKP1 public profile for a Global observer.
+It opens the independently pinned original under its configured Ed25519 genesis issuer,
+checks the original committee and excludes the observer from it. It derives the initial
+epoch, native configuration fingerprint and Global instance from that same original.
+`operator_profile::read` selects a trusted source using its pinned BLS public identity.
+The caller also supplies the SORA Nexus policy digest and the release confidential policy,
+host profile definitions, rules version and SM verification capability.
+
+`profile_identity::tail` writes the stock six-field local or remote identity tail.
+`profile_identity::insert` sorts and deduplicates release host identities, with at most
+eight distinct values. Both writers report how many bytes they wrote. Failed writes leave
+the destination unchanged. Profile construction takes public inputs. The transport
+session accepts its private observer key separately.
+
 ## Codecs
 
 `receive_credit::encode` returns the 304-byte compact Norito geometry offer. `receive_credit::decode` checks the exact frame, including schema, checksum, version, writer flags, class order and budgets. Each class needs positive count and plaintext capacity. Primary capacity includes 580 bytes of envelope overhead. Safety needs private capacity for three maximum messages. BlockSync and Low declare zero private capacity.
@@ -61,6 +77,9 @@ python3 conformance/credit_peer/check.py --kamotsu "$(command -v kamotsu)" --iro
 ```
 
 The geometry comparison extracts the private offer codec from the Rust checkout and checks canonical frames and rejections. The delegation fixture checks a Rust-produced exchange and altered authorities. The record tests compare Rust-produced bytes and commitments. The loopback executable exchanges asymmetric offers, simultaneous requests, a full-size payload and health pings with an independent Rust peer. It also checks refusal of unsolicited Data, excessive lengths, reversed bindings, bad tags, repeated Requests and excess pings. The live observer test in Iroha's `tests/interop/makoto/check_native_peer.py` exercises the TLS and handshake path against four validators. Checked native tests provide interoperability evidence. Formal proofs and release qualification remain open.
+
+The [public profile differential](conformance/profile/README.md) compares the checked native
+bytes with direct Rust capability serialization and complete stock operator-profile exports.
 
 ## License
 

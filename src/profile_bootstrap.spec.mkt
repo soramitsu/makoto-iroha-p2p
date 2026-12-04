@@ -1,0 +1,23 @@
+/// Public release and SORA Nexus policy inputs. The catalog supplies the release host
+/// profiles and confidential policy hash. The operator derives the SORA Nexus digest
+/// from its lane manifests, compliance configuration and signed fee policy.
+#[derive(Copy)]
+pub struct Policies {
+    pub nexus_policy: [u8; 32],
+    pub confidential_policy: [u8; 32],
+    pub profiles: profile_identity::Profiles,
+    pub rules_version: u32,
+    pub sm_enabled: bool,
+}
+/// Build a Global observer MKP1 public profile. The operator configuration reader selects
+/// the trusted source by public key and requires the dedicated observer role. This call
+/// authenticates the framed genesis, its independent header and issuer, every registration,
+/// the initial epoch and native parameters. No secret key is an input to profile construction.
+pub fn encode(
+    wire: &[u8],
+    used: usize,
+    original_sha256: [u8; 32],
+    operator: &operator_profile::Bootstrap,
+    policies: &Policies,
+    out: &mut [u8],
+) -> Option<usize>;

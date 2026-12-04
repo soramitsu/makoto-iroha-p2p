@@ -1,0 +1,38 @@
+use profile_address::Address;
+/// The canonical sorted and zero-padded release host profile identities.
+#[derive(Copy)]
+pub struct Profiles {
+    pub ids: [u8; 256],
+    pub count: usize,
+}
+pub fn empty_profiles() -> Profiles;
+/// Insert a release identity in byte order. Repeated identities leave the set unchanged.
+pub fn insert(set: &mut Profiles, id: &[u8; 32]) -> bool;
+/// Public capability inputs to Rust's identity_profile_tail. The native node derives
+/// the instance and native configuration from its pinned genesis. The remaining two
+/// digests bind the operator's SORA Nexus policy and the release confidential policy.
+#[derive(Copy)]
+pub struct Caps {
+    pub npos: bool,
+    pub instance: [u8; 32],
+    pub nexus_policy: [u8; 32],
+    pub native_configuration: [u8; 32],
+    pub release_policy: [u8; 32],
+    pub profiles: Profiles,
+    pub confidential_enabled: bool,
+    pub assume_valid: bool,
+    pub rules_version: u32,
+    pub sm_enabled: bool,
+    pub sm_preview: bool,
+}
+/// Encode the exact six-field Norito identity tail for a direct observer and return
+/// its byte count. Relay roles are Disabled (0), Hub (1) or Spoke (2).
+pub fn tail(
+    address: &Address,
+    relay: u8,
+    trust_gossip: bool,
+    caps: &Caps,
+    backend: &[u8],
+    backend_len: usize,
+    out: &mut [u8],
+) -> Option<usize>;

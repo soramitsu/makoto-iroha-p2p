@@ -1,0 +1,136 @@
+fn load(arg: usize, out: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let n = os_arg(arg, &mut path);
+    if n <= 0 || n as usize > path.len() {
+        return None;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 0 {
+        return None;
+    }
+    let mut at: usize = 0;
+    let mut eof = false;
+    let mut ok = true;
+    while at < out.len() && !eof
+        decreases out.len() - at
+    {
+        let available = out.len() - at;
+        let got = os_read(fd, &mut out, at, available);
+        if got <= 0 {
+            eof = true;
+            ok = got == 0;
+        } else {
+            at += got as usize;
+        }
+    }
+    let mut final_byte = [0u8; 1];
+    let end = os_read(fd, &mut final_byte, 0, 1);
+    let closed = os_close(fd);
+    if ok && end == 0 && closed == 0 { Some(at) } else { None }
+}
+
+fn hash(data: &[u8], at: usize) -> [u8; 32] {
+    let mut h = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        h[i] = data[at + i];
+        i += 1;
+    }
+    h
+}
+fn main() -> u8
+    uses io
+{
+    let mut addr = [0u8; 300];
+    let n = os_arg(1, &mut addr);
+    if n <= 0 || n as usize > addr.len() {
+        return 2;
+    }
+    let a = match profile_address::parse(&addr, payload::Span { start: 0, end: n as usize }) {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    let mut arg = [0u8; 2];
+    let role_len = os_arg(2, &mut arg);
+    if role_len != 1 || arg[0] < 48 || arg[0] > 50 {
+        return 2;
+    }
+    let mut v = [0u8; 3000];
+    let loaded = load(3, &mut v);
+    let used = match loaded {
+        Some(k) => k,
+        None => {
+            return 2;
+        }
+    };
+    if used < 393 || v[136] > 8 {
+        return 2;
+    }
+    let mut profiles = profile_identity::empty_profiles();
+    let mut i: usize = 0;
+    while i < v[136] as usize
+        decreases (v[136] as usize) - i
+    {
+        let id = hash(&v, 137 + 32 * i);
+        let ok = profile_identity::insert(&mut profiles, &id);
+        if !ok {
+            return 2;
+        }
+        i += 1;
+    }
+    let c = profile_identity::Caps {
+        npos: v[0] == 1,
+        instance: hash(&v, 1),
+        nexus_policy: hash(&v, 33),
+        native_configuration: hash(&v, 65),
+        release_policy: hash(&v, 97),
+        profiles: profiles,
+        confidential_enabled: v[129] != 0,
+        assume_valid: v[130] != 0,
+        rules_version: v[133] as u32,
+        sm_enabled: v[131] != 0,
+        sm_preview: v[132] != 0,
+    };
+    let mut backend = [0u8; 2500];
+    if used - 393 > backend.len() {
+        return 2;
+    }
+    i = 393;
+    while i < used
+        decreases used - i
+    {
+        backend[i - 393] = v[i];
+        i += 1;
+    }
+    let mut out = [0u8; 2048];
+    let got = profile_identity::tail(
+        &a,
+        arg[0] - 48,
+        v[134] != 0,
+        &c,
+        &backend,
+        used - 393,
+        &mut out,
+    );
+    let k = match got {
+        Some(size) => size,
+        None => {
+            return 2;
+        }
+    };
+    i = 0;
+    while i < k
+        decreases k - i
+    {
+        print_uint(out[i] as u64);
+        println();
+        i += 1;
+    }
+    0
+}

@@ -1,0 +1,179 @@
+fn load(arg: usize, out: &mut [u8]) -> Option<usize>
+    uses io
+{
+    let mut path = [0u8; 1024];
+    let n = os_arg(arg, &mut path);
+    if n <= 0 || n as usize > path.len() {
+        return None;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 0 {
+        return None;
+    }
+    let mut at: usize = 0;
+    let mut eof = false;
+    let mut ok = true;
+    while at < out.len() && !eof
+        decreases out.len() - at
+    {
+        let available = out.len() - at;
+        let got = os_read(fd, &mut out, at, available);
+        if got <= 0 {
+            eof = true;
+            ok = got == 0;
+        } else {
+            at += got as usize;
+        }
+    }
+    let mut final_byte = [0u8; 1];
+    let end = os_read(fd, &mut final_byte, 0, 1);
+    let closed = os_close(fd);
+    if ok && end == 0 && closed == 0 { Some(at) } else { None }
+}
+
+fn hash(data: &[u8], at: usize) -> [u8; 32] {
+    let mut h = [0u8; 32];
+    let mut i: usize = 0;
+    while i < 32
+        decreases 32 - i
+    {
+        h[i] = data[at + i];
+        i += 1;
+    }
+    h
+}
+
+fn check(wire: &mut [u8]) -> u8
+    uses io
+{
+    let loaded = load(1, &mut wire);
+    let n = match loaded {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    let mut pin = [0u8; 32];
+    let sha_len = load(2, &mut pin);
+    if sha_len != Some(32usize) {
+        return 2;
+    }
+    let mut path = [0u8; 1024];
+    let path_len = os_arg(3, &mut path);
+    if path_len <= 0 || path_len as usize > path.len() {
+        return 2;
+    }
+    let mut inputs = [0u8; 375];
+    let read = load(4, &mut inputs);
+    let length = match read {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    if length < 118 || inputs[117] > 8 || length != 118 + 32 * (inputs[117] as usize) {
+        return 2;
+    }
+    let mut key = [0u8; 48];
+    let mut i: usize = 0;
+    while i < 48
+        decreases 48 - i
+    {
+        key[i] = inputs[i];
+        i += 1;
+    }
+    let parsed = operator_profile::read(&path, path_len as usize, &key);
+    let mut op = match parsed {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    let mut set = profile_identity::empty_profiles();
+    i = 0;
+    while i < inputs[117] as usize
+        decreases (inputs[117] as usize) - i
+    {
+        let id = hash(&inputs, 118 + i * 32);
+        let ok = profile_identity::insert(&mut set, &id);
+        if !ok {
+            return 2;
+        }
+        i += 1;
+    }
+    let version = (inputs[112] as u32)
+        | ((inputs[113] as u32) << 8)
+        | ((inputs[114] as u32) << 16)
+        | ((inputs[115] as u32) << 24);
+    let mut policies = profile_bootstrap::Policies {
+        nexus_policy: hash(&inputs, 48),
+        confidential_policy: hash(&inputs, 80),
+        profiles: set,
+        rules_version: version,
+        sm_enabled: inputs[116] != 0,
+    };
+    let mut mode = [0u8; 2];
+    let m = os_arg(5, &mut mode);
+    if m != 1 {
+        return 2;
+    }
+    if mode[0] == 49 {
+        pin[0] ^= 4;
+    }
+    if mode[0] == 50 {
+        op.genesis_signer[1] ^= 8;
+    }
+    if mode[0] == 51 {
+        op.genesis[2] ^= 2;
+    }
+    if mode[0] == 52 {
+        // Keep distinct endpoint identities while configuring a signed validator as this observer.
+        let remote = op.remote_key;
+        op.remote_key = op.local_key;
+        op.local_key = remote;
+    }
+    if mode[0] == 53 {
+        op.remote_key = op.local_key;
+    }
+    if mode[0] == 54 {
+        let mut short = [42u8; 64];
+        let before = short;
+        let refused = profile_bootstrap::encode(&wire, n, pin, &op, &policies, &mut short);
+        if refused != None || short != before {
+            return 3;
+        }
+        return 2;
+    }
+    if mode[0] == 55 {
+        if n < 50 {
+            return 2;
+        }
+        wire[49] ^= 1;
+    }
+    if mode[0] == 56 {
+        policies.nexus_policy[2] ^= 128;
+    }
+    let mut out = [0u8; 4608];
+    let encoded = profile_bootstrap::encode(&wire, n, pin, &op, &policies, &mut out);
+    let size = match encoded {
+        Some(v) => v,
+        None => {
+            return 2;
+        }
+    };
+    i = 0;
+    while i < size
+        decreases size - i
+    {
+        print_uint(out[i] as u64);
+        println();
+        i += 1;
+    }
+    0
+}
+fn main() -> u8
+    uses io
+{
+    let status = check(&mut scratch_bytes(8388608));
+    status
+}

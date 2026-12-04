@@ -1,0 +1,260 @@
+use encoder::Writer;
+use payload::Layout;
+
+pub fn empty_profiles() -> Profiles {
+    Profiles { ids: [0u8; 256], count: 0 }
+}
+fn cmp(ids: &[u8; 256], row: usize, id: &[u8; 32]) -> i32 {
+    let mut j: usize = 0;
+    while j < 32
+        decreases 32 - j
+    {
+        let a = ids[row * 32 + j];
+        if a < id[j] {
+            return -1;
+        }
+        if a > id[j] {
+            return 1;
+        }
+        j += 1;
+    }
+    0
+}
+fn canonical(set: &Profiles) -> bool {
+    if set.count > 8 {
+        return false;
+    }
+    let mut i: usize = 1;
+    while i < set.count
+        decreases set.count - i
+    {
+        let mut j: usize = 0;
+        while j < 32 && set.ids[(i - 1) * 32 + j] == set.ids[i * 32 + j]
+            decreases 32 - j
+        {
+            j += 1;
+        }
+        if j == 32 || set.ids[(i - 1) * 32 + j] >= set.ids[i * 32 + j] {
+            return false;
+        }
+        i += 1;
+    }
+    i = set.count * 32;
+    while i < 256
+        decreases 256 - i
+    {
+        if set.ids[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+pub fn insert(set: &mut Profiles, id: &[u8; 32]) -> bool {
+    if !canonical(&set) {
+        return false;
+    }
+    let mut pos: usize = 0;
+    while pos < set.count && cmp(&set.ids, pos, &id) < 0
+        decreases set.count - pos
+    {
+        pos += 1;
+    }
+    if pos < set.count && cmp(&set.ids, pos, &id) == 0 {
+        return true;
+    }
+    if set.count == 8 {
+        return false;
+    }
+    let mut j = set.count * 32;
+    while j > pos * 32
+        decreases j - pos * 32
+    {
+        j -= 1;
+        set.ids[j + 32] = set.ids[j];
+    }
+    j = 0;
+    while j < 32
+        decreases 32 - j
+    {
+        set.ids[pos * 32 + j] = id[j];
+        j += 1;
+    }
+    set.count += 1;
+    true
+}
+fn word(w: &mut Writer, b: &mut [u8], width: usize, n: u64) {
+    encoder::write_length(&mut w, &mut b, width as u64);
+    encoder::write_word(&mut w, &mut b, width, n);
+}
+fn optional_word(w: &mut Writer, b: &mut [u8], width: usize, n: u64) {
+    let mark = encoder::begin_field(&mut w, &mut b);
+    encoder::write_word(&mut w, &mut b, 1, 1);
+    word(&mut w, &mut b, width, n);
+    encoder::finish_field(&mut w, &mut b, mark);
+}
+fn optional_hash(w: &mut Writer, b: &mut [u8], id: &[u8; 32]) {
+    let mark = encoder::begin_field(&mut w, &mut b);
+    encoder::write_word(&mut w, &mut b, 1, 1);
+    encoder::write_length(&mut w, &mut b, 64);
+    encoder::write_array(&mut w, &mut b, &id);
+    encoder::finish_field(&mut w, &mut b, mark);
+}
+fn prefix(w: &mut Writer, b: &mut [u8], data: &[u8], n: usize) {
+    encoder::write_length(&mut w, &mut b, n as u64);
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        encoder::write_word(&mut w, &mut b, 1, data[i] as u64);
+        i += 1;
+    }
+}
+fn socket(w: &mut Writer, b: &mut [u8], a: &Address) {
+    let outer = encoder::begin_field(&mut w, &mut b);
+    encoder::write_tag(&mut w, &mut b, a.kind as u32);
+    let variant = encoder::begin_field(&mut w, &mut b);
+    let host = encoder::begin_field(&mut w, &mut b);
+    if a.kind == 0 {
+        prefix(&mut w, &mut b, &a.ip, 4);
+    } else if a.kind == 1 {
+        encoder::write_length(&mut w, &mut b, 24);
+        let mut i: usize = 0;
+        while i < 8
+            decreases 8 - i
+        {
+            word(&mut w, &mut b, 2, ((a.ip[2 * i] as u64) << 8) | (a.ip[2 * i + 1] as u64));
+            i += 1;
+        }
+    } else {
+        prefix(&mut w, &mut b, &a.host, a.length);
+    }
+    encoder::finish_field(&mut w, &mut b, host);
+    word(&mut w, &mut b, 2, a.port as u64);
+    encoder::finish_field(&mut w, &mut b, variant);
+    encoder::finish_field(&mut w, &mut b, outer);
+}
+fn hosts(w: &mut Writer, b: &mut [u8], set: &Profiles) {
+    let mark = encoder::begin_field(&mut w, &mut b);
+    word(&mut w, &mut b, 1, set.count as u64);
+    encoder::write_length(&mut w, &mut b, 520);
+    let mut i: usize = 0;
+    while i < 8
+        decreases 8 - i
+    {
+        encoder::write_length(&mut w, &mut b, 64);
+        let mut j: usize = 0;
+        while j < 32
+            decreases 32 - j
+        {
+            word(&mut w, &mut b, 1, set.ids[i * 32 + j] as u64);
+            j += 1;
+        }
+        i += 1;
+    }
+    encoder::finish_field(&mut w, &mut b, mark);
+}
+fn consensus(w: &mut Writer, b: &mut [u8], c: &Caps) {
+    let outer = encoder::begin_field(&mut w, &mut b);
+    optional_word(&mut w, &mut b, 4, if c.npos { 1u64 } else { 0u64 });
+    optional_word(&mut w, &mut b, 4, 1);
+    optional_hash(&mut w, &mut b, &c.instance);
+    let opt = encoder::begin_field(&mut w, &mut b);
+    encoder::write_word(&mut w, &mut b, 1, 1);
+    let config = encoder::begin_field(&mut w, &mut b);
+    let zero = [0u8; 32];
+    encoder::write_field(&mut w, &mut b, &zero);
+    encoder::write_field(&mut w, &mut b, &c.nexus_policy);
+    encoder::write_field(&mut w, &mut b, &c.native_configuration);
+    hosts(&mut w, &mut b, &c.profiles);
+    encoder::finish_field(&mut w, &mut b, config);
+    encoder::finish_field(&mut w, &mut b, opt);
+    encoder::finish_field(&mut w, &mut b, outer);
+}
+fn confidential(w: &mut Writer, b: &mut [u8], c: &Caps, backend: &[u8], n: usize) {
+    let outer = encoder::begin_field(&mut w, &mut b);
+    optional_word(&mut w, &mut b, 1, if c.confidential_enabled { 1u64 } else { 0u64 });
+    optional_word(&mut w, &mut b, 1, if c.assume_valid { 1u64 } else { 0u64 });
+    let backend_opt = encoder::begin_field(&mut w, &mut b);
+    encoder::write_word(&mut w, &mut b, 1, 1);
+    let string = encoder::begin_field(&mut w, &mut b);
+    prefix(&mut w, &mut b, &backend, n);
+    encoder::finish_field(&mut w, &mut b, string);
+    encoder::finish_field(&mut w, &mut b, backend_opt);
+    let feature_opt = encoder::begin_field(&mut w, &mut b);
+    encoder::write_word(&mut w, &mut b, 1, 1);
+    let features = encoder::begin_field(&mut w, &mut b);
+    word(&mut w, &mut b, 1, 0);
+    word(&mut w, &mut b, 1, 0);
+    word(&mut w, &mut b, 1, 0);
+    optional_word(&mut w, &mut b, 4, c.rules_version as u64);
+    optional_hash(&mut w, &mut b, &c.release_policy);
+    encoder::finish_field(&mut w, &mut b, features);
+    encoder::finish_field(&mut w, &mut b, feature_opt);
+    encoder::finish_field(&mut w, &mut b, outer);
+}
+pub fn tail(
+    address: &Address,
+    relay: u8,
+    trust_gossip: bool,
+    caps: &Caps,
+    backend: &[u8],
+    backend_len: usize,
+    out: &mut [u8],
+) -> Option<usize> {
+    if address.kind > 2
+        || address.length == 0
+        || address.length > 253
+        || relay > 2
+        || !canonical(&caps.profiles)
+        || backend_len > 2048
+        || backend_len > backend.len()
+        || !payload::valid_utf8(&backend, 0, backend_len) {
+        return None;
+    }
+    let mut b = [0u8; 2160];
+    let mut w = encoder::start(Layout::Compact, 1);
+    socket(&mut w, &mut b, &address);
+    word(&mut w, &mut b, 4, relay as u64);
+    consensus(&mut w, &mut b, &caps);
+    confidential(&mut w, &mut b, &caps, &backend, backend_len);
+    let crypto = encoder::begin_field(&mut w, &mut b);
+    optional_word(&mut w, &mut b, 1, if caps.sm_enabled { 1u64 } else { 0u64 });
+    optional_word(&mut w, &mut b, 1, if caps.sm_preview { 1u64 } else { 0u64 });
+    encoder::finish_field(&mut w, &mut b, crypto);
+    let trust = encoder::begin_field(&mut w, &mut b);
+    word(&mut w, &mut b, 1, if trust_gossip { 1u64 } else { 0u64 });
+    word(&mut w, &mut b, 1, 0);
+    encoder::finish_field(&mut w, &mut b, trust);
+    let dummy = [0u8; 16];
+    let sealed = encoder::seal(&w, &mut b, &dummy);
+    let end = match sealed {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if end < 40 || end - 40 > 2048 || end - 40 > out.len() {
+        return None;
+    }
+    let n = end - 40;
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[i] = b[40 + i];
+        i += 1;
+    }
+    Some(n)
+}
+
+#[test]
+fn release_profiles_are_sorted_and_deduplicated_before_the_bound() {
+    let mut set = empty_profiles();
+    let high = [255u8; 32];
+    let low = [0u8; 32];
+    let a = insert(&mut set, &high);
+    let b = insert(&mut set, &low);
+    let c = insert(&mut set, &high);
+    assert a && b && c && set.count == 2 && set.ids[0] == 0 && set.ids[32] == 255;
+}

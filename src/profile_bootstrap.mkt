@@ -1,0 +1,194 @@
+use profile_identity::Caps;
+
+fn instance(network: &[u8; 32], label: &[u8], n: usize) -> Option<[u8; 32]> {
+    if !chain_label::valid(&label, 0, n) {
+        return None;
+    }
+    let tag = b"sumeragi/instance";
+    let zeros = [0u8; 5];
+    let mut h = blake2::start();
+    let a = blake2::update(&mut h, &tag, 0, tag.len());
+    let b = blake2::update(&mut h, &network, 0, 32);
+    let c = blake2::update(&mut h, &label, 0, n);
+    let d = blake2::update(&mut h, &zeros, 0, 5);
+    if !a || !b || !c || !d {
+        return None;
+    }
+    let mut hash = blake2::finish(&h);
+    hash[31] |= 1;
+    Some(hash)
+}
+fn is_observer(roster: &genesis_roster::Roster, key: &[u8; 48]) -> bool {
+    let mut i: usize = 0;
+    while i < roster.count
+        decreases roster.count - i
+    {
+        let mut j: usize = 0;
+        while j < 48 && roster.keys[48 * i + j] == key[j]
+            decreases 48 - j
+        {
+            j += 1;
+        }
+        if j == 48 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+// All output sizes are calculated and checked together before the caller buffer is touched.
+fn copy(out: &mut [u8], at: usize, src: &[u8], n: usize) -> usize {
+    let mut i: usize = 0;
+    while i < n
+        decreases n - i
+    {
+        out[at + i] = src[i];
+        i += 1;
+    }
+    at + n
+}
+fn be(out: &mut [u8], at: usize, n: u32, width: usize) -> usize {
+    let mut i: usize = 0;
+    while i < width
+        decreases width - i
+    {
+        out[at + i] = ((n >> (8 * ((width - 1 - i) as u32))) & 255) as u8;
+        i += 1;
+    }
+    at + width
+}
+fn field(out: &mut [u8], at: usize, src: &[u8], n: usize) -> usize {
+    let start = be(&mut out, at, n as u32, 2);
+    let after = copy(&mut out, start, &src, n);
+    after
+}
+pub fn encode(
+    wire: &[u8],
+    used: usize,
+    original_sha256: [u8; 32],
+    operator: &operator_profile::Bootstrap,
+    policies: &Policies,
+    out: &mut [u8],
+) -> Option<usize> {
+    let p = operator.admission;
+    let ttl = if p.ticket_ttl_secs < p.max_future_skew_secs {
+        p.ticket_ttl_secs
+    } else {
+        p.max_future_skew_secs
+    };
+    if operator.local_key == operator.remote_key
+        || operator.remote.port == 0
+        || !handshake_config::puzzle(p.memory_kib, p.time_cost, p.lanes, p.difficulty)
+        || !handshake_config::ticket_window(ttl, p.min_ticket_ttl_secs, ttl)
+        || ttl > 4294967295
+        || p.min_ticket_ttl_secs > 4294967295 {
+        return None;
+    }
+    let roster = match genesis_roster::read_issued(
+        &wire,
+        used,
+        original_sha256,
+        operator.genesis_signer,
+    ) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    if roster.header_hash != operator.genesis || !is_observer(&roster, &operator.local_key) {
+        return None;
+    }
+    let initial = match genesis_consensus::initial(&wire, used) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut epoch = [0u8; 8192];
+    let encoded = genesis_epoch::encode_global(&roster, &initial, &mut epoch);
+    let e = match encoded {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let config = match genesis_consensus::configuration(&wire, used, &epoch, e.payload.end) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let id = match instance(&roster.header_hash, &operator.chain, operator.chain_len) {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let caps = Caps {
+        npos: initial.handshake.npos,
+        instance: id,
+        nexus_policy: policies.nexus_policy,
+        native_configuration: config,
+        release_policy: policies.confidential_policy,
+        profiles: policies.profiles,
+        confidential_enabled: operator.confidential,
+        assume_valid: operator.assume_valid,
+        rules_version: policies.rules_version,
+        sm_enabled: policies.sm_enabled,
+        sm_preview: operator.sm_preview,
+    };
+    let mut local = [0u8; 2048];
+    let local_tail = profile_identity::tail(
+        &operator.local,
+        0,
+        false,
+        &caps,
+        &operator.verifier,
+        operator.verifier_len,
+        &mut local,
+    );
+    let local_len = match local_tail {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let mut remote = [0u8; 2048];
+    let remote_tail = profile_identity::tail(
+        &operator.remote,
+        operator.relay,
+        operator.trust,
+        &caps,
+        &operator.verifier,
+        operator.verifier_len,
+        &mut remote,
+    );
+    let remote_len = match remote_tail {
+        Some(v) => v,
+        None => {
+            return None;
+        }
+    };
+    let total = 165 + operator.remote.length + local_len + remote_len;
+    if total > out.len() {
+        return None;
+    }
+    let magic = b"MKP1";
+    let mut at = copy(&mut out, 0, &magic, 4);
+    at = copy(&mut out, at, &roster.header_hash, 32);
+    at = copy(&mut out, at, &operator.remote_key, 48);
+    at = copy(&mut out, at, &operator.local_key, 48);
+    at = be(&mut out, at, operator.remote.port as u32, 2);
+    at = field(&mut out, at, &operator.remote.host, operator.remote.length);
+    at = field(&mut out, at, &local, local_len);
+    at = field(&mut out, at, &remote, remote_len);
+    at = be(&mut out, at, p.memory_kib, 4);
+    at = be(&mut out, at, p.time_cost, 4);
+    at = be(&mut out, at, p.lanes, 4);
+    at = be(&mut out, at, p.difficulty as u32, 1);
+    at = be(&mut out, at, ttl as u32, 4);
+    at = be(&mut out, at, p.min_ticket_ttl_secs as u32, 4);
+    let idle = if operator.idle_secs == 0 { 1u32 } else { operator.idle_secs };
+    at = be(&mut out, at, idle, 4);
+    Some(at)
+}
