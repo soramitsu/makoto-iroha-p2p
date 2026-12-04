@@ -367,13 +367,11 @@ fn client_init(c: &mut Client) -> bool
         || same(&c.ephemeral, 0, &c.fixed, 32) {
         return false;
     }
-    let mut ep = [0u8; 32];
-    let mut st = [0u8; 32];
+    let ep = x25519_dalek::public_key(&c.ephemeral);
+    let st = x25519_dalek::public_key(&c.fixed);
     let mut kem = [0u8; 1184];
-    let a = os_x25519_public(&c.ephemeral, &mut ep);
-    let b = os_x25519_public(&c.fixed, &mut st);
     let k = os_mlkem768_public(&c.kem, &mut kem);
-    if a != 32 || b != 32 || k != 1184 || same(&ep, 0, &st, 32) {
+    if k != 1184 || same(&ep, 0, &st, 32) {
         return false;
     }
     let caps = DEFAULT_CLIENT_CAPABILITIES;
@@ -616,11 +614,11 @@ fn relay_key(fd: i64, c: &Client, v: &Verified) -> Option<[u8; 32]>
     let mut es = [0u8; 32];
     let mut se = [0u8; 32];
     let mut pq = [0u8; 32];
-    let a = os_x25519_shared(&c.ephemeral, &ep, &mut ee);
-    let b = os_x25519_shared(&c.ephemeral, &st, &mut es);
-    let d = os_x25519_shared(&c.fixed, &ep, &mut se);
+    let a = x25519_dalek::agree(&c.ephemeral, &ep, &mut ee);
+    let b = x25519_dalek::agree(&c.ephemeral, &st, &mut es);
+    let d = x25519_dalek::agree(&c.fixed, &ep, &mut se);
     let k = os_mlkem768_decap(&c.kem, &kem, &mut pq);
-    if a != 32 || b != 32 || d != 32 || k != 32 {
+    if !a || !b || !d || k != 32 {
         let w = os_wipe(&mut ee);
         let w = os_wipe(&mut es);
         let w = os_wipe(&mut se);

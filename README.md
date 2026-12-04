@@ -2,6 +2,8 @@
 
 The `iroha_p2p` Kamotsu library implements the outgoing TCP/TLS observer path to an Iroha 3 validator. Makoto owns the SoraNet V5 handshake, peer authentication, receive-credit negotiation and record processing. The checked native host supplies sockets, TLS 1.3, random bytes and cryptographic primitives.
 
+The [X25519 library](https://github.com/soramitsu/makoto-x25519-dalek) derives both client public keys and the three Diffie–Hellman shared secrets for the hybrid handshake. The session rejects a noncontributory exchange before key derivation.
+
 ## Peer lifecycle
 
 1. Connect to a configured validator and negotiate the `iroha-p2p/1` TLS protocol. Supply the resulting handle and a `soranet_session::SessionConfig` to `soranet_session::connect`. The config selects the network, pins the remote BLS identity and contains the observer's own BLS identity and secret. The client verifies the channel-bound delegation, completes the admission puzzle, authenticates the hybrid X25519/ML-KEM-768 exchange with the delegated ML-DSA-65 key, and verifies the signed peer identity. A successful call fills the caller's `Session`.
