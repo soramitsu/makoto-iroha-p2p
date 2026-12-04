@@ -68,6 +68,7 @@ pub fn encode(
     original_sha256: [u8; 32],
     operator: &operator_profile::Bootstrap,
     policies: &Policies,
+    local_release: &LocalRelease,
     out: &mut [u8],
 ) -> Option<usize> {
     let p = operator.admission;
@@ -137,12 +138,18 @@ pub fn encode(
         sm_enabled: policies.sm_enabled,
         sm_preview: operator.sm_preview,
     };
+    let mut advertised = caps;
+    advertised.profiles = local_release.profiles;
+    advertised.confidential_enabled = local_release.confidential_enabled;
+    advertised.assume_valid = local_release.assume_valid;
+    advertised.sm_enabled = local_release.sm_enabled;
+    advertised.sm_preview = local_release.sm_preview;
     let mut local = [0u8; 2048];
     let local_tail = profile_identity::tail(
         &operator.local,
         0,
         false,
-        &caps,
+        &advertised,
         &operator.verifier,
         operator.verifier_len,
         &mut local,

@@ -84,3 +84,5 @@ bytes with direct Rust capability serialization and complete stock operator-prof
 ## License
 
 [Apache License 2.0](LICENSE).
+
+Public profile construction takes separate local release capabilities and the expected validator release policy. The signer advertises only its own supported hosts and verification features. The expected remote identity remains bound byte for byte. See the [paired-profile comparison](conformance/profile/README.md).

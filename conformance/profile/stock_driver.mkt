@@ -117,6 +117,13 @@ fn check(wire: &mut [u8]) -> u8
     if m != 1 {
         return 2;
     }
+    let local_release = profile_bootstrap::LocalRelease {
+        profiles: profile_identity::empty_profiles(),
+        confidential_enabled: false,
+        assume_valid: true,
+        sm_enabled: false,
+        sm_preview: false,
+    };
     if mode[0] == 49 {
         pin[0] ^= 4;
     }
@@ -138,7 +145,7 @@ fn check(wire: &mut [u8]) -> u8
     if mode[0] == 54 {
         let mut short = [42u8; 64];
         let before = short;
-        let refused = profile_bootstrap::encode(&wire, n, pin, &op, &policies, &mut short);
+        let refused = profile_bootstrap::encode(&wire, n, pin, &op, &policies, &local_release, &mut short);
         if refused != None || short != before {
             return 3;
         }
@@ -154,7 +161,7 @@ fn check(wire: &mut [u8]) -> u8
         policies.nexus_policy[2] ^= 128;
     }
     let mut out = [0u8; 4608];
-    let encoded = profile_bootstrap::encode(&wire, n, pin, &op, &policies, &mut out);
+    let encoded = profile_bootstrap::encode(&wire, n, pin, &op, &policies, &local_release, &mut out);
     let size = match encoded {
         Some(v) => v,
         None => {

@@ -9,6 +9,16 @@ pub struct Policies {
     pub rules_version: u32,
     pub sm_enabled: bool,
 }
+/// Features the local release can exercise. The remote profile and deployment policy
+/// are independently pinned, and can differ from these settings.
+#[derive(Copy)]
+pub struct LocalRelease {
+    pub profiles: profile_identity::Profiles,
+    pub confidential_enabled: bool,
+    pub assume_valid: bool,
+    pub sm_enabled: bool,
+    pub sm_preview: bool,
+}
 /// Build a Global observer MKP1 public profile. The operator configuration reader selects
 /// the trusted source by public key and requires the dedicated observer role. This call
 /// authenticates the framed genesis, its independent header and issuer, every registration,
@@ -19,5 +29,6 @@ pub fn encode(
     original_sha256: [u8; 32],
     operator: &operator_profile::Bootstrap,
     policies: &Policies,
+    local_release: &LocalRelease,
     out: &mut [u8],
 ) -> Option<usize>;
