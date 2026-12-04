@@ -426,6 +426,22 @@ fn ticket(fd: i64, c: &Client, v: &Verified, config: &SessionConfig) -> bool
         || config.search_seconds == 0 {
         return false;
     }
+    let mut empty = [0u8;0];
+    if config.puzzle_memory == 4096 {
+        let sent = ticket_work(fd, &c, &v, &config, &mut scratch_bytes(4194304), &mut empty);
+        return sent;
+    }
+    if config.puzzle_memory <= 65536 {
+        let sent = ticket_work(fd, &c, &v, &config, &mut scratch_bytes(67108864), &mut empty);
+        return sent;
+    }
+    ticket_work(fd, &c, &v, &config, &mut scratch_bytes(67108864), &mut scratch_bytes(67108864))
+}
+
+// Retain the puzzle workspace for all ticket attempts on this connection.
+fn ticket_work(fd: i64, c: &Client, v: &Verified, config: &SessionConfig, first: &mut [u8], second: &mut [u8]) -> bool
+    uses io
+{
     let tr = admission(&c, &v);
     let desc = DEFAULT_DESCRIPTOR_COMMIT;
     let mut buf = [0u8; 256];
@@ -487,16 +503,17 @@ fn ticket(fd: i64, c: &Client, v: &Verified, config: &SessionConfig) -> bool
         }
         prev = sol;
         let mut d = [0u8; 32];
-        let r = os_argon2id(
+        let hashed = argon2id::hash32(
             &sol,
-            32,
             &salt,
             config.puzzle_memory,
             config.puzzle_time,
             config.puzzle_lanes,
+            &mut first,
+            &mut second,
             &mut d,
         );
-        if r != 32 {
+        if !hashed {
             return false;
         }
         let solved = os_unix_seconds();

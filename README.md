@@ -1,10 +1,12 @@
 # Iroha 3 peer transport for Makoto
 
-The `iroha_p2p` Kamotsu library implements the outgoing TCP/TLS observer path to an Iroha 3 validator. Makoto owns the SoraNet V5 handshake, peer authentication, receive-credit negotiation and record processing. The checked native host supplies sockets, TLS 1.3, entropy, Argon2id, ML-DSA-65 verification and private BLS signing.
+The `iroha_p2p` Kamotsu library implements the outgoing TCP/TLS observer path to an Iroha 3 validator. Makoto owns the SoraNet V5 handshake, peer authentication, receive-credit negotiation and record processing. The checked native host supplies sockets, TLS 1.3, entropy, ML-DSA-65 verification and private BLS signing.
 
 The [X25519 library](https://github.com/soramitsu/makoto-x25519-dalek) derives both client public keys and the three Diffie–Hellman shared secrets for the hybrid handshake. The session rejects a noncontributory exchange before key derivation.
 
 The [ML-KEM library](https://github.com/soramitsu/makoto-ml-kem) derives the observer’s ML-KEM-768 public key and decapsulates the validator’s ciphertext. Both the curve exchange and the KEM contribute to the session key.
+
+The admission puzzle uses the Makoto [Argon2id library](https://github.com/soramitsu/makoto-argon2), with one caller-owned workspace reused across ticket attempts.
 
 The [record cipher](https://github.com/soramitsu/makoto-chacha20poly1305) encrypts the identity exchange and receive-credit records, checks their associated data and authenticates the complete tag before releasing plaintext.
 
@@ -28,7 +30,7 @@ The observer advertises six receive classes in the wire order Safety, Lane, Payl
 Use the Makoto source workspace's sibling packages, or fetch the repositories into a common parent directory.
 
 ```sh
-for lib in iroha_p2p blake2 blake3 blst getrandom zeroize ml_kem module_lattice chacha20 chacha20poly1305 poly1305 x25519_dalek curve25519_dalek ed25519 ed25519_dalek keccak norito sha2 sha3 simdutf8; do
+for lib in iroha_p2p argon2 blake2 blake3 blst getrandom zeroize ml_kem module_lattice chacha20 chacha20poly1305 poly1305 x25519_dalek curve25519_dalek ed25519 ed25519_dalek keccak norito sha2 sha3 simdutf8; do
     repo=$(printf '%s' "$lib" | tr '_' '-')
     git clone "https://github.com/soramitsu/makoto-$repo.git" "$lib"
 done

@@ -10,6 +10,7 @@ makoto = "0.1.0"
 modules = ["receive_credit", "credit_record", "credit_session", "delegation", "soranet_session"]
 
 [dependencies]
+argon2 = { path = "../argon2" }
 ml_kem = { path = "../ml_kem" }
 getrandom = { path = "../getrandom" }
 zeroize = { path = "../zeroize" }
