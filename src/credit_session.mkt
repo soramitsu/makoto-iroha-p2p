@@ -683,3 +683,15 @@ pub fn inactive() -> Channel {
         ping_tokens: 0,
     }
 }
+
+pub fn poll(channel: &mut Channel, out: &mut [u8]) -> Option<Delivery> {
+    let next = next_record(&mut channel, &mut out);
+    if next == None {
+        let closed = close(&mut channel);
+    }
+    next
+}
+
+pub fn pending(channel: &Channel) -> bool {
+    channel.pending_len != 0
+}

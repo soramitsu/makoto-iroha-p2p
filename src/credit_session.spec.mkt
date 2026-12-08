@@ -51,3 +51,10 @@ pub fn close(channel: &mut Channel) -> bool
 
 /// Closed placeholder for offline replay before opening a peer session.
 pub fn inactive() -> Channel;
+
+/// Process one authenticated record. A zero-width delivery represents completed transport control.
+pub fn poll(channel: &mut Channel, out: &mut [u8]) -> Option<Delivery>
+    uses io;
+/// A queued application payload still requires the remote grant before its Data record can be sent.
+pub fn pending(channel: &Channel) -> bool
+    ensures result == (channel.pending_len != 0);
