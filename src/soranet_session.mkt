@@ -414,7 +414,7 @@ fn admission(c: &Client, v: &Verified) -> [u8; 32] {
 fn ticket(fd: i64, c: &Client, v: &Verified, config: &SessionConfig) -> bool
     uses io
 {
-    let mut empty = [0u8;0];
+    let mut empty = [0u8; 0];
     if config.puzzle_memory == 4096 {
         let sent = ticket_work(fd, &c, &v, &config, &mut scratch_bytes(4194304), &mut empty);
         return sent;
@@ -427,7 +427,14 @@ fn ticket(fd: i64, c: &Client, v: &Verified, config: &SessionConfig) -> bool
 }
 
 // Retain the puzzle workspace for all ticket attempts on this connection.
-fn ticket_work(fd: i64, c: &Client, v: &Verified, config: &SessionConfig, first: &mut [u8], second: &mut [u8]) -> bool
+fn ticket_work(
+    fd: i64,
+    c: &Client,
+    v: &Verified,
+    config: &SessionConfig,
+    first: &mut [u8],
+    second: &mut [u8],
+) -> bool
     uses io
 {
     let tr = admission(&c, &v);
@@ -815,10 +822,17 @@ fn negotiate(fd: i64, c: &mut Client, v: &Verified, config: &SessionConfig) -> O
 
 pub fn valid_admission(config: &SessionConfig) -> bool {
     // MKP1 carries the effective lifetime after the operator's skew constraint.
-    handshake_config::puzzle(config.puzzle_memory, config.puzzle_time, config.puzzle_lanes,
-        config.puzzle_difficulty as u16)
-        && handshake_config::ticket_window(config.ticket_ttl as u64, config.min_ticket_ttl as u64,
-            config.ticket_ttl as u64)
+    handshake_config::puzzle(
+        config.puzzle_memory,
+        config.puzzle_time,
+        config.puzzle_lanes,
+        config.puzzle_difficulty as u16,
+    )
+        && handshake_config::ticket_window(
+            config.ticket_ttl as u64,
+            config.min_ticket_ttl as u64,
+            config.ticket_ttl as u64,
+        )
         && config.search_seconds > 0
 }
 
@@ -1304,10 +1318,21 @@ fn relay_checks_the_whole_provider_ciphertext() {
 #[test]
 fn session_rejects_invalid_admission_before_network_io() {
     let mut c = SessionConfig {
-        network: [0u8; 32], peer: [0u8; 48], local: [0u8; 48], secret: [0u8; 32],
-        local_tail: [0u8; 2048], local_tail_len: 0, expected_caps: [0u8; 2048], expected_caps_len: 0,
-        puzzle_memory: 65536, puzzle_time: 2, puzzle_lanes: 1, puzzle_difficulty: 6,
-        ticket_ttl: 300, min_ticket_ttl: 30, search_seconds: 5,
+        network: [0u8; 32],
+        peer: [0u8; 48],
+        local: [0u8; 48],
+        secret: [0u8; 32],
+        local_tail: [0u8; 2048],
+        local_tail_len: 0,
+        expected_caps: [0u8; 2048],
+        expected_caps_len: 0,
+        puzzle_memory: 65536,
+        puzzle_time: 2,
+        puzzle_lanes: 1,
+        puzzle_difficulty: 6,
+        ticket_ttl: 300,
+        min_ticket_ttl: 30,
+        search_seconds: 5,
     };
     let ok = valid_admission(&c);
     c.min_ticket_ttl = 0;
