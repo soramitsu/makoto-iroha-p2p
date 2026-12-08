@@ -1,0 +1,10 @@
+[package]
+name = "relay_policy_proof"
+version = "0.1.0"
+edition = "2027"
+
+[toolchain]
+makoto = "0.1.0"
+
+[library]
+modules = ["relay_policy"]

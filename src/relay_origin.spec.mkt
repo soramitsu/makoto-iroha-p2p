@@ -1,0 +1,14 @@
+use payload::Span;
+
+/// Verify the stock Iroha relay-origin BLS signature. Origin, target and payload
+/// are the canonical bare Norito fields of the same compact relay envelope.
+/// The signed Iroha Hash commits to their little-endian u64 lengths and bytes,
+/// with domain iroha:p2p:relay-origin:v1 followed by LF. TTL is hop-local.
+pub fn verify(
+    data: &[u8],
+    origin: Span,
+    target: Span,
+    application: Span,
+    key: &[u8; 48],
+    signature: usize,
+) -> bool;

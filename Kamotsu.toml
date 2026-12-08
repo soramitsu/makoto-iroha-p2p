@@ -7,7 +7,7 @@ edition = "2027"
 makoto = "0.1.0"
 
 [library]
-modules = ["receive_credit", "credit_record", "credit_session", "delegation", "soranet_session", "profile_identity", "profile_bootstrap"]
+modules = ["receive_credit", "credit_record", "credit_session", "delegation", "soranet_session", "profile_identity", "profile_bootstrap", "relay_origin", "relay_policy"]
 
 [dependencies]
 iroha_genesis = { path = "../iroha_genesis" }

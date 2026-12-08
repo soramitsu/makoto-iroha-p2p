@@ -1,0 +1,19 @@
+pub fn admits(detached: bool, width: u64, verified: bool) -> bool {
+    (width == 0 && !detached) || (width == 96 && verified)
+}
+
+#[test]
+fn detached_evidence_requires_a_verified_signature() {
+    let admitted_61 = admits(true, 0, true);
+    assert !admitted_61;
+    let admitted_62 = admits(true, 96, false);
+    assert !admitted_62;
+    let admitted_63 = admits(true, 96, true);
+    assert admitted_63;
+    let admitted_64 = admits(false, 95, true);
+    assert !admitted_64;
+    let admitted_65 = admits(false, 97, true);
+    assert !admitted_65;
+    let admitted_66 = admits(false, 0, false);
+    assert admitted_66;
+}

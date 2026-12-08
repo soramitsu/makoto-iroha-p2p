@@ -1,0 +1,54 @@
+fn authenticated_field(hash: &mut blake2::Stream, data: &[u8], span: Span) -> bool {
+    if span.start > span.end || span.end > data.len() {
+        return false;
+    }
+    let length = (span.end - span.start) as u64;
+    let mut i: usize = 0;
+    while i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        let pushed = blake2::push(&mut hash, ((length >> ((i * 8) as u32)) & 255) as u8);
+        if !pushed {
+            return false;
+        }
+        i += 1;
+    }
+    blake2::update(&mut hash, &data, span.start, span.end)
+}
+
+pub fn verify(
+    data: &[u8],
+    origin: Span,
+    target: Span,
+    application: Span,
+    key: &[u8; 48],
+    signature: usize,
+) -> bool {
+    if signature > data.len() || data.len() - signature < 96 {
+        return false;
+    }
+    let domain = b"iroha:p2p:relay-origin:v1\n";
+    let mut hash = blake2::start();
+    let domain_ok = blake2::update(&mut hash, &domain, 0, domain.len());
+    let key_ok = authenticated_field(&mut hash, &data, origin);
+    let target_ok = authenticated_field(&mut hash, &data, target);
+    let application_ok = authenticated_field(&mut hash, &data, application);
+    if !domain_ok || !key_ok || !target_ok || !application_ok {
+        return false;
+    }
+    let mut digest = blake2::finish(&hash);
+    digest[31] |= 1u8;
+    let mut bytes = [0u8; 96];
+    let mut i: usize = 0;
+    while i < 96
+        invariant i <= 96
+        decreases 96 - i
+    {
+        bytes[i] = data[signature + i];
+        i += 1;
+    }
+    let dst = [1u8];
+    let aug = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_NUL_for signing messages";
+    bls_min_pk::verify_prefix(&key, &digest, 32, &bytes, &dst, &aug)
+}

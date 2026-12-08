@@ -1,0 +1,6 @@
+/// A signed record always needs a verified 96-byte BLS signature. Only an
+/// authenticated link can establish origin without an envelope signature.
+pub fn admits(detached: bool, width: u64, verified: bool) -> bool
+    ensures result && detached ==> width == 96 && verified
+    ensures result && !verified ==> width == 0 && !detached
+    ensures result <==> (width == 0 && !detached || width == 96 && verified);

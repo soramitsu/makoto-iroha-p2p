@@ -86,3 +86,11 @@ bytes with direct Rust capability serialization and complete stock operator-prof
 [Apache License 2.0](LICENSE).
 
 Public profile construction takes separate local release capabilities and the expected validator release policy. The signer advertises only its own supported hosts and verification features. The expected remote identity remains bound byte for byte. See the [paired-profile comparison](conformance/profile/README.md).
+
+
+## Signed relay records
+
+`relay_origin::verify` checks the origin signature on canonical receive-credit relay fields.
+The Iroha Hash covers the domain, the origin PeerId, the final target and the application payload. Each field carries a little-endian 64-bit length in the hash preimage. The hop TTL can change during forwarding. On an authenticated link, a zero-length signature requires the caller to bind origin to the connected sender and verify the target. A detached record always needs a verified 96-byte signature.
+
+The policy module's production sources contain no socket calls. Run `python3 conformance/relay_policy/prove.py --kamotsu KAMOTSU` to replay its three postconditions and six example assertions with the Lean kernel. The consuming peer's `tools/consensus_relay/check.py` compares complete stock-origin-signed records and quorum responses on one loopback stream.
