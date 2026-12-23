@@ -81,7 +81,9 @@ fn eq_framed(src: &[u8], at: usize, expected: &[u8]) -> bool {
     }
     true
 }
-fn public_key(src: &[u8], s: Span, algo: u8, dst: &mut [u8]) -> bool {
+fn public_key(src: &[u8], s: Span, algo: u8, dst: &mut [u8]) -> bool
+    requires dst.len() <= 1952
+{
     // PublicKey serializes the algorithm and raw key in a sequence of one-byte fields.
     let count = match payload::read_count(&src, s.start, s.end, Layout::Compact) {
         Some(v) => v,
@@ -121,7 +123,9 @@ fn signature(src: &[u8], s: Span, dst: &mut [u8]) -> bool {
     let size = dst.len();
     copy_bytes(&src, count.next, &mut dst, 0, size)
 }
-fn hash_with(domain: &[u8], bytes: &[u8], used: usize) -> [u8; 32] {
+fn hash_with(domain: &[u8], bytes: &[u8], used: usize) -> [u8; 32]
+    requires used <= bytes.len()
+{
     let mut h = blake2::start();
     let mut i: usize = 0;
     while i < domain.len()
@@ -145,8 +149,6 @@ pub fn preface(challenge: &[u8; 32], binding: &[u8; 32]) -> Option<[u8; 70]> {
     let mut out = [0u8; 70];
     let magic = b"I2P2";
     let m = copy_bytes(&magic, 0, &mut out, 0, 4);
-    out[4] = 5;
-    out[37] = 1;
     let mut different = false;
     let mut i: usize = 0;
     while i < 32
@@ -162,6 +164,8 @@ pub fn preface(challenge: &[u8; 32], binding: &[u8; 32]) -> Option<[u8; 70]> {
     if !different {
         return None;
     }
+    out[4] = 5;
+    out[37] = 1;
     Some(out)
 }
 pub fn verify(

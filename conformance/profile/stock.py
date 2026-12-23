@@ -36,7 +36,7 @@ def native(work,kamotsu):
     dependencies="".join(f"{lib}={{path={json.dumps(os.path.relpath(PACKAGE.parent/lib,work))}}}\n" for lib in libs)
     (work/"src").mkdir()
     shutil.copy(HERE/"stock_driver.mkt",work/"src/main.mkt")
-    (work/"Kamotsu.toml").write_text('[package]\nname="stock_profile"\nversion="0.1.0"\nedition="2027"\n[toolchain]\nmakoto="0.1.0"\n[capabilities]\nio=true\n[dependencies]\n'+dependencies)
+    (work/"Kamotsu.toml").write_text('[package]\nname="stock_profile"\nversion="0.1.0"\nedition="2027"\n[toolchain]\nmakoto = "0.2.0"\nproof_profile = "makoto-linear/4"\n[capabilities]\nenv = true\nfs = true\nalloc = true\nio = true\nnet = true\nrand = true\ntime = true\n[dependencies]\n'+dependencies)
     subprocess.run([kamotsu,"--package",work,"build"],check=True)
     return work/"target/debug/stock_profile"
 

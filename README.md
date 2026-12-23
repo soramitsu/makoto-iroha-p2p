@@ -14,6 +14,21 @@ The [ML-DSA library](https://github.com/soramitsu/makoto-ml-dsa) verifies the de
 
 The [record cipher](https://github.com/soramitsu/makoto-chacha20poly1305) encrypts the identity exchange and receive-credit records, checks their associated data and authenticates the complete tag before releasing plaintext.
 
+## Makoto 0.2
+
+This package uses `makoto-linear/4` and the 0.2 service versions of
+`iroha_config`, `iroha_config_base`, `toml`, `getrandom` and `zeroize`.
+The first argument to `soranet_session::connect`, `credit_session::open`,
+`credit_session::send` and `credit_session::receive` is now an absolute
+`deadline: u64` in milliseconds on the `os_steady_ms` clock. Each stream
+read or write in that call receives the same deadline. The caller closes a
+stream with `os_net_close` before ownership transfers to a channel.
+Temporary files still use the file operations.
+
+`kamotsu check` accepts every proof, using the 0.2 contract for `os_bls_sign`.
+The comparisons with Rust described below were run on the 0.1 source and have
+not been repeated for this version.
+
 ## Peer lifecycle
 
 1. Connect to a configured validator and negotiate the `iroha-p2p/1` TLS protocol. Supply the resulting handle and a `soranet_session::SessionConfig` to `soranet_session::connect`. The config selects the network, pins the remote BLS identity and contains the observer's own BLS identity and secret. The client verifies the channel-bound delegation, completes the admission puzzle, authenticates the hybrid X25519/ML-KEM-768 exchange with the delegated ML-DSA-65 key, and verifies the signed peer identity. A successful call fills the caller's `Session`.
@@ -55,7 +70,7 @@ Fetch the package and its transitive dependencies at the signed revisions record
 python3 libraries/checkout.py
 ```
 
-A sibling consumer declares the source dependency and the native I/O capability.
+A sibling consumer declares the source dependency and grants the effects of the linked package.
 
 ```toml
 [dependencies]
@@ -63,6 +78,10 @@ iroha_p2p = { path = "../iroha_p2p" }
 
 [capabilities]
 io = true
+fs = true
+net = true
+rand = true
+time = true
 ```
 
 ## Conformance

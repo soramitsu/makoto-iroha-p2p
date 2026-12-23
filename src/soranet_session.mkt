@@ -1,12 +1,21 @@
 use sha3::Algorithm;
 use delegation::Verified;
 
-fn put(dst: &mut [u8], at: usize, src: &[u8], start: usize, n: usize) -> usize {
+fn put(dst: &mut [u8], at: usize, src: &[u8], start: usize, n: usize) -> usize
+    ensures result != usize::MAX ==> at + n <= dst.len() && start + n <= src.len()
+    ensures at + n <= dst.len() && start + n <= src.len() ==>
+        forall |j in 0..n| dst[at + j] == src[start + j]
+    ensures start + n > src.len() || at + n > dst.len() ==> dst == old(dst)
+    ensures at + n <= dst.len() && start + n <= src.len() ==> result == at + n
+    ensures result != usize::MAX ==> result <= dst.len() && result == at + n
+{
     if at > dst.len() || n > dst.len() - at || start > src.len() || n > src.len() - start {
         return usize::MAX;
     }
     let mut i: usize = 0;
     while i < n
+        invariant i <= n
+        invariant forall |j in 0..i| dst[at + j] == src[start + j]
         decreases n - i
     {
         dst[at + i] = src[start + i];
@@ -14,6 +23,7 @@ fn put(dst: &mut [u8], at: usize, src: &[u8], start: usize, n: usize) -> usize {
     }
     at + n
 }
+#[contract_model("sha256:f772fb0fb2c934c310c52232a640af05925bce43328eb0eea46665656a8e6625")]
 fn same(a: &[u8], off: usize, b: &[u8], n: usize) -> bool {
     if off > a.len() || n > a.len() - off || n > b.len() {
         return false;
@@ -39,10 +49,14 @@ fn be64(value: u64) -> [u8; 8] {
     }
     out
 }
-fn length16(buffer: &[u8], at: usize) -> usize {
+fn length16(buffer: &[u8], at: usize) -> usize
+    requires at + 2 <= buffer.len()
+{
     ((buffer[at] as usize) << 8) | (buffer[at + 1] as usize)
 }
-fn marked(domain: &[u8], data: &[u8], used: usize) -> [u8; 32] {
+fn marked(domain: &[u8], data: &[u8], used: usize) -> [u8; 32]
+    requires used <= data.len()
+{
     let mut h = blake2::start();
     let mut i: usize = 0;
     while i < domain.len()
@@ -67,7 +81,9 @@ fn digest3(data: &[u8]) -> [u8; 32] {
     let ok = sha3::digest(Algorithm::Sha3_256, &data, &mut out);
     out
 }
-fn h3_prefix(h: &mut sha3::Hasher, data: &[u8], n: usize) {
+fn h3_prefix(h: &mut sha3::Hasher, data: &[u8], n: usize)
+    requires n <= data.len()
+{
     let mut i: usize = 0;
     while i < n
         decreases n - i
@@ -77,7 +93,9 @@ fn h3_prefix(h: &mut sha3::Hasher, data: &[u8], n: usize) {
         i += 1;
     }
 }
-fn h3_field(h: &mut sha3::Hasher, data: &[u8], n: usize) {
+fn h3_field(h: &mut sha3::Hasher, data: &[u8], n: usize)
+    requires n <= data.len()
+{
     let length = be64(n as u64);
     sha3::update(&mut h, &length);
     h3_prefix(&mut h, &data, n);
@@ -113,8 +131,8 @@ fn expand_one(prk: &[u8; 32], label: &[u8]) -> [u8; 32] {
     sha3::update(&mut h, &counter);
     hmac_end(&prk, &h)
 }
-fn tx(fd: i64, b: &[u8], used: usize) -> bool
-    uses io
+fn tx(deadline: u64, fd: i64, b: &[u8], used: usize) -> bool
+    uses net
 {
     if used > b.len() {
         return false;
@@ -123,7 +141,7 @@ fn tx(fd: i64, b: &[u8], used: usize) -> bool
     while p < used
         decreases used - p
     {
-        let n = os_write(fd, &b, p, used - p);
+        let n = os_send(fd, &b, p, used - p, deadline);
         if n <= 0 || n as usize > used - p {
             return false;
         }
@@ -131,8 +149,8 @@ fn tx(fd: i64, b: &[u8], used: usize) -> bool
     }
     true
 }
-fn rx(fd: i64, b: &mut [u8], used: usize) -> bool
-    uses io
+fn rx(deadline: u64, fd: i64, b: &mut [u8], used: usize) -> bool
+    uses net
 {
     if used > b.len() {
         return false;
@@ -141,7 +159,7 @@ fn rx(fd: i64, b: &mut [u8], used: usize) -> bool
     while p < used
         decreases used - p
     {
-        let n = os_read(fd, &mut b, p, used - p);
+        let n = os_recv(fd, &mut b, p, used - p, deadline);
         if n <= 0 || n as usize > used - p {
             return false;
         }
@@ -149,28 +167,28 @@ fn rx(fd: i64, b: &mut [u8], used: usize) -> bool
     }
     true
 }
-fn send_frame(fd: i64, b: &[u8], used: usize) -> bool
-    uses io
+fn send_frame(deadline: u64, fd: i64, b: &[u8], used: usize) -> bool
+    uses net
 {
     if used > 65535 || used > b.len() {
         return false;
     }
     let prefix = [(used >> 8) as u8, (used & 255) as u8];
-    if !tx(fd, &prefix, 2) {
+    if !tx(deadline, fd, &prefix, 2) {
         return false;
     }
-    tx(fd, &b, used)
+    tx(deadline, fd, &b, used)
 }
-fn read_frame(fd: i64, b: &mut [u8]) -> usize
-    uses io
+fn read_frame(deadline: u64, fd: i64, b: &mut [u8]) -> usize
+    uses net
 {
     let mut prefix = [0u8; 2];
-    let ok = rx(fd, &mut prefix, 2);
+    let ok = rx(deadline, fd, &mut prefix, 2);
     if !ok {
         return 0;
     }
     let n = length16(&prefix, 0);
-    let got = rx(fd, &mut b, n);
+    let got = rx(deadline, fd, &mut b, n);
     if !got {
         return 0;
     }
@@ -348,7 +366,7 @@ fn nonconstant(b: &[u8]) -> bool {
     false
 }
 fn client_init(c: &mut Client) -> bool
-    uses io
+    uses rand
 {
     let r0 = getrandom::fill(&mut c.nonce);
     let r1 = getrandom::fill(&mut c.ephemeral);
@@ -411,24 +429,24 @@ fn admission(c: &Client, v: &Verified) -> [u8; 32] {
     let domain = b"iroha:p2p:soranet-admission:v5|";
     marked(&domain, &joined, 64)
 }
-fn ticket(fd: i64, c: &Client, v: &Verified, config: &SessionConfig) -> bool
-    uses io
+fn ticket(deadline: u64, fd: i64, c: &Client, v: &Verified, config: &SessionConfig) -> bool
+    uses alloc, net, rand, time
 {
     let mut empty = [0u8;0];
     if config.puzzle_memory == 4096 {
-        let sent = ticket_work(fd, &c, &v, &config, &mut scratch_bytes(4194304), &mut empty);
+        let sent = ticket_work(deadline, fd, &c, &v, &config, &mut scratch_bytes(4194304), &mut empty);
         return sent;
     }
     if config.puzzle_memory <= 65536 {
-        let sent = ticket_work(fd, &c, &v, &config, &mut scratch_bytes(67108864), &mut empty);
+        let sent = ticket_work(deadline, fd, &c, &v, &config, &mut scratch_bytes(67108864), &mut empty);
         return sent;
     }
-    ticket_work(fd, &c, &v, &config, &mut scratch_bytes(67108864), &mut scratch_bytes(67108864))
+    ticket_work(deadline, fd, &c, &v, &config, &mut scratch_bytes(67108864), &mut scratch_bytes(67108864))
 }
 
 // Retain the puzzle workspace for all ticket attempts on this connection.
-fn ticket_work(fd: i64, c: &Client, v: &Verified, config: &SessionConfig, first: &mut [u8], second: &mut [u8]) -> bool
-    uses io
+fn ticket_work(deadline: u64, fd: i64, c: &Client, v: &Verified, config: &SessionConfig, first: &mut [u8], second: &mut [u8]) -> bool
+    uses net, rand, time
 {
     let tr = admission(&c, &v);
     let desc = DEFAULT_DESCRIPTOR_COMMIT;
@@ -521,23 +539,27 @@ fn ticket_work(fd: i64, c: &Client, v: &Verified, config: &SessionConfig, first:
         if valid && exp > solved as u64 + config.min_ticket_ttl as u64 {
             let n = put(&mut ticket_bytes, 2, &expiry, 0, 8);
             let n = put(&mut ticket_bytes, 42, &sol, 0, 32);
-            return send_frame(fd, &ticket_bytes, 74);
+            return send_frame(deadline, fd, &ticket_bytes, 74);
         }
         tries += 1;
     }
     false
 }
 // The first-release default capability vectors select NK2 and ML-KEM-768.
-fn relay_ciphertext(msg: &[u8], kem: &mut [u8; 1088]) -> bool {
+#[contract_model("sha256:b35083a814abdcbd676cd15a411e9affbbac14c25327fe238cb514c8021d21bc")]
+fn relay_ciphertext(msg: &[u8], kem: &mut [u8; 1088]) -> bool
+    ensures msg.len() < 1302 ==> !result && kem == old(kem)
+    ensures msg.len() >= 1302 ==> (forall |j in 0..1088| kem[j] == msg[214 + j])
+{
     let used = put(&mut kem, 0, &msg, 214, 1088);
     used == 1088 && soranet_kem::ciphertext(1, &kem, used)
 }
 
-fn relay_key(fd: i64, c: &Client, v: &Verified) -> Option<[u8; 32]>
-    uses io
+fn relay_key(deadline: u64, fd: i64, c: &Client, v: &Verified) -> Option<[u8; 32]>
+    uses net
 {
     let mut msg = [0u8; 5120];
-    let size = read_frame(fd, &mut msg);
+    let size = read_frame(deadline, fd, &mut msg);
     if size != 5120 || msg[0] != 18 {
         return None;
     }
@@ -666,7 +688,16 @@ fn relay_key(fd: i64, c: &Client, v: &Verified) -> Option<[u8; 32]>
 }
 // Compact Norito arrays of u8 contain one single-byte field per element.
 // A Vec<u8> uses its little-endian u64 element count and a contiguous byte body.
-fn binding_array(out: &mut [u8], p: usize, raw: &[u8; 32]) -> usize {
+fn append_fixed(out: &mut [u8], p: usize, data: &[u8], n: usize) -> usize
+    requires p + n <= out.len() && n <= data.len()
+    ensures result == p + n
+{
+    put(&mut out, p, &data, 0, n)
+}
+fn binding_array(out: &mut [u8], p: usize, raw: &[u8; 32]) -> usize
+    requires p + 65 <= out.len()
+    ensures result == p + 65
+{
     out[p] = 64;
     let mut i: usize = 0;
     while i < 32
@@ -678,7 +709,10 @@ fn binding_array(out: &mut [u8], p: usize, raw: &[u8; 32]) -> usize {
     }
     p + 65
 }
-fn key_vec(out: &mut [u8], p: usize, key: &[u8]) -> usize {
+fn key_vec(out: &mut [u8], p: usize, key: &[u8]) -> usize
+    requires key.len() <= 119 && p + 9 + key.len() <= out.len()
+    ensures result == p + 9 + key.len()
+{
     out[p] = (8 + key.len()) as u8;
     out[p + 1] = key.len() as u8;
     let mut i: usize = 2;
@@ -690,6 +724,7 @@ fn key_vec(out: &mut [u8], p: usize, key: &[u8]) -> usize {
     }
     put(&mut out, p + 9, &key, 0, key.len())
 }
+#[contract_model("sha256:888f1ce60723d1f472172fbb5d0ba64026d89783c7543159af67a5554296125e")]
 fn signed_identity(
     out: &mut [u8],
     s: &Session,
@@ -698,23 +733,26 @@ fn signed_identity(
     key: &[u8; 48],
     tail: &[u8],
     used: usize,
-) -> usize {
+) -> usize
+    requires used <= tail.len() && 253 + used <= out.len()
+    ensures result == 253 + used
+{
     let tag = b"iroha:p2p:identity-binding:v1|";
-    let p = put(&mut out, 0, &tag, 0, tag.len());
+    let p = append_fixed(&mut out, 0, &tag, tag.len());
     out[p] = 32;
-    let p = put(&mut out, p + 1, &s.session_binding, 0, 32);
+    let p = append_fixed(&mut out, p + 1, &s.session_binding, 32);
     out[p] = 32;
-    let p = put(&mut out, p + 1, &net, 0, 32);
+    let p = append_fixed(&mut out, p + 1, &net, 32);
     out[p] = 32;
-    let p = put(&mut out, p + 1, &v.delegation_binding, 0, 32);
+    let p = append_fixed(&mut out, p + 1, &v.delegation_binding, 32);
     out[p] = 66;
     out[p + 1] = 1;
     let p = binding_array(&mut out, p + 2, &s.transport_binding);
     let p = key_vec(&mut out, p, &key);
-    put(&mut out, p, &tail, 0, used)
+    append_fixed(&mut out, p, &tail, used)
 }
-fn identities(fd: i64, config: &SessionConfig, v: &Verified, s: &Session) -> bool
-    uses io
+fn identities(deadline: u64, fd: i64, config: &SessionConfig, v: &Verified, s: &Session) -> bool
+    uses net, rand
 {
     if config.local_tail_len == 0
         || config.local_tail_len > 2048
@@ -761,10 +799,10 @@ fn identities(fd: i64, config: &SessionConfig, v: &Verified, s: &Session) -> boo
     let mut wire = [0u8; 2400];
     let n = put(&mut wire, 0, &nonce, 0, 12);
     let n = put(&mut wire, n, &body, 0, p + 16);
-    if !send_frame(fd, &wire, n) {
+    if !send_frame(deadline, fd, &wire, n) {
         return false;
     }
-    let n = read_frame(fd, &mut wire);
+    let n = read_frame(deadline, fd, &mut wire);
     if n < 28 || n > 2380 {
         return false;
     }
@@ -803,14 +841,14 @@ fn identities(fd: i64, config: &SessionConfig, v: &Verified, s: &Session) -> boo
     bls_min_pk::verify_prefix(&config.peer, &signed, sl, &sig, &dst, &aug)
 }
 
-fn negotiate(fd: i64, c: &mut Client, v: &Verified, config: &SessionConfig) -> Option<[u8; 32]>
-    uses io
+fn negotiate(deadline: u64, fd: i64, c: &mut Client, v: &Verified, config: &SessionConfig) -> Option<[u8; 32]>
+    uses alloc, net, rand, time
 {
     let ok = client_init(&mut c);
-    if !ok || !ticket(fd, &c, &v, &config) || !send_frame(fd, &c.hello, 2048) {
+    if !ok || !ticket(deadline, fd, &c, &v, &config) || !send_frame(deadline, fd, &c.hello, 2048) {
         return None;
     }
-    relay_key(fd, &c, &v)
+    relay_key(deadline, fd, &c, &v)
 }
 
 pub fn valid_admission(config: &SessionConfig) -> bool {
@@ -822,7 +860,7 @@ pub fn valid_admission(config: &SessionConfig) -> bool {
         && config.search_seconds > 0
 }
 
-pub fn connect(fd: i64, config: &SessionConfig, out: &mut Session) -> bool {
+pub fn connect(deadline: u64, fd: i64, config: &SessionConfig, out: &mut Session) -> bool {
     if !valid_admission(&config) {
         return false;
     }
@@ -844,16 +882,16 @@ pub fn connect(fd: i64, config: &SessionConfig, out: &mut Session) -> bool {
             return false;
         }
     };
-    if !tx(fd, &header, 70) {
+    if !tx(deadline, fd, &header, 70) {
         return false;
     }
     let mut ack = [0u8; 5];
-    let got = rx(fd, &mut ack, 5);
+    let got = rx(deadline, fd, &mut ack, 5);
     if !got || !same(&header, 0, &ack, 5) {
         return false;
     }
     let mut framebytes = [0u8; 4525];
-    let used = read_frame(fd, &mut framebytes);
+    let used = read_frame(deadline, fd, &mut framebytes);
     let v = match delegation::verify(
         &framebytes,
         used,
@@ -874,7 +912,7 @@ pub fn connect(fd: i64, config: &SessionConfig, out: &mut Session) -> bool {
         kem: [0u8; 64],
         hello: [0u8; 2048],
     };
-    let derived = negotiate(fd, &mut c, &v, &config);
+    let derived = negotiate(deadline, fd, &mut c, &v, &config);
     let wiped = zeroize::bytes(&mut c.ephemeral);
     let wiped = zeroize::bytes(&mut c.fixed);
     let wiped = zeroize::bytes(&mut c.kem);
@@ -892,7 +930,7 @@ pub fn connect(fd: i64, config: &SessionConfig, out: &mut Session) -> bool {
         transport_binding: observed,
     };
     let wiped = zeroize::bytes(&mut key);
-    let ok = identities(fd, &config, &v, &s);
+    let ok = identities(deadline, fd, &config, &v, &s);
     if ok {
         out.key = s.key;
         out.session_binding = s.session_binding;

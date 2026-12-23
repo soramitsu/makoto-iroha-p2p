@@ -4,10 +4,16 @@ version = "0.1.0"
 edition = "2027"
 
 [toolchain]
-makoto = "0.1.0"
+makoto = "0.2.0"
+proof_profile = "makoto-linear/4"
 
 [dependencies]
 iroha_p2p = { path = "../.." }
 
 [capabilities]
-io = true
+env = true
+fs = true
+alloc = true
+net = true
+rand = true
+time = true

@@ -29,12 +29,17 @@ name = "verify_v5"
 version = "0.1.0"
 edition = "2027"
 [toolchain]
-makoto = "0.1.0"
+makoto = "0.2.0"
+proof_profile = "makoto-linear/4"
 [dependencies]
 iroha_p2p = {{path={json.dumps(os.path.relpath(PACKAGE, root))}}}
 norito = {{path={json.dumps(os.path.relpath(PACKAGE.parent / "norito", root))}}}
 [capabilities]
+fs = true
 io = true
+net = true
+rand = true
+time = true
 '''
         (root / "Kamotsu.toml").write_text(manifest)
         src = ["use payload::Layout;", "fn main() -> u8 {"]

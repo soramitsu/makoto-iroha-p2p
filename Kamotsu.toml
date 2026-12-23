@@ -4,7 +4,8 @@ version = "0.1.0"
 edition = "2027"
 
 [toolchain]
-makoto = "0.1.0"
+makoto = "0.2.0"
+proof_profile = "makoto-linear/4"
 
 [library]
 modules = ["receive_credit", "credit_record", "credit_session", "delegation", "soranet_session", "profile_identity", "profile_bootstrap"]
@@ -36,4 +37,17 @@ sha3 = { path = "../sha3" }
 blake3 = { path = "../blake3" }
 
 [capabilities]
-io = true
+alloc = true
+fs = true
+net = true
+rand = true
+time = true
+
+[verification]
+memory_safety = "required"
+arithmetic_safety = "required"
+functional_correctness = "required"
+concurrency_safety = "required"
+verified_dependencies = true
+verified_codegen = false
+allow_unproven_assumptions = false

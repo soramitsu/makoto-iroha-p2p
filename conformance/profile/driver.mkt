@@ -1,5 +1,5 @@
 fn load(arg: usize, out: &mut [u8]) -> Option<usize>
-    uses io
+    uses env, fs
 {
     let mut path = [0u8; 1024];
     let n = os_arg(arg, &mut path);
@@ -43,7 +43,7 @@ fn hash(data: &[u8], at: usize) -> [u8; 32] {
     h
 }
 fn main() -> u8
-    uses io
+    uses env, fs, io
 {
     let mut addr = [0u8; 300];
     let n = os_arg(1, &mut addr);

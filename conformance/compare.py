@@ -125,11 +125,16 @@ name = "offer_vectors"
 version = "0.1.0"
 edition = "2027"
 [toolchain]
-makoto = "0.1.0"
+makoto = "0.2.0"
+proof_profile = "makoto-linear/4"
 [dependencies]
 iroha_p2p = {{ path = {relative} }}
 [capabilities]
+fs = true
 io = true
+net = true
+rand = true
+time = true
 ''')
         source = ["use receive_credit::Offer;", *(code for code, _ in cases), "fn main() -> u8 {"]
         for i in range(1, len(cases) + 1):

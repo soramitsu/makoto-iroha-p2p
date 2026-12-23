@@ -55,7 +55,10 @@ const RECORD_AUTHORITY_SCHEMA: [u8; 16] = [
     195,
 ];
 
-fn admissible(h: &Header) -> bool {
+fn admissible(h: &Header) -> bool
+    ensures result == (h.kind < 5 && h.class < 6 && h.sequence > 0 && h.plaintext > 0
+        && (h.kind < 3 || (h.class == 5 && h.plaintext == 1)))
+{
     h.kind < 5
         && h.class < 6
         && h.sequence > 0
@@ -146,7 +149,9 @@ pub fn decode(bytes: &[u8; 97]) -> Option<Header> {
 
 // Vec<u8> inside the Norito tuple carries a fixed u64 element count.
 // PeerId wraps the canonical tagged 49-byte BLS-normal public key.
-fn write_peer(out: &mut [u8], at: usize, key: &[u8; 48]) {
+fn write_peer(out: &mut [u8], at: usize, key: &[u8; 48])
+    requires at + 108 <= out.len()
+{
     out[at] = 107;
     out[at + 1] = 106;
     out[at + 2] = 49;
@@ -171,7 +176,9 @@ fn write_peer(out: &mut [u8], at: usize, key: &[u8; 48]) {
     }
 }
 
-fn write_array(out: &mut [u8], at: usize, value: &[u8; 32]) {
+fn write_array(out: &mut [u8], at: usize, value: &[u8; 32])
+    requires at + 65 <= out.len()
+{
     out[at] = 64;
     let mut i: usize = 0;
     while i < 32
@@ -202,6 +209,7 @@ pub fn authority(
     let mut i: usize = 0;
     while i < 48
         invariant i <= 48
+        invariant same == same_peer(sender, receiver, i as int)
         decreases 48 - i
     {
         if sender[i] != receiver[i] {

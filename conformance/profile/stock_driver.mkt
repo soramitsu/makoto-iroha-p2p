@@ -1,5 +1,5 @@
 fn load(arg: usize, out: &mut [u8]) -> Option<usize>
-    uses io
+    uses env, fs
 {
     let mut path = [0u8; 1024];
     let n = os_arg(arg, &mut path);
@@ -44,7 +44,7 @@ fn hash(data: &[u8], at: usize) -> [u8; 32] {
 }
 
 fn check(wire: &mut [u8]) -> u8
-    uses io
+    uses alloc, env, fs, io
 {
     let loaded = load(1, &mut wire);
     let n = match loaded {
@@ -179,7 +179,7 @@ fn check(wire: &mut [u8]) -> u8
     0
 }
 fn main() -> u8
-    uses io
+    uses alloc, env, fs, io
 {
     let status = check(&mut scratch_bytes(8388608));
     status

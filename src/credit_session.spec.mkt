@@ -27,6 +27,7 @@ pub struct Delivery {
 
 /// Exchange canonical geometry on an already authenticated transport. On success the channel owns the stream.
 pub fn open(
+    deadline: u64,
     stream: i64,
     key: &[u8; 32],
     session_binding: &[u8; 32],
@@ -35,19 +36,86 @@ pub fn open(
     local_bls: &[u8; 48],
     remote_bls: &[u8; 48],
 ) -> Option<Channel>
-    uses io;
+    uses net, rand, time
+    ensures match result {
+        Some(c) => stream >= 0 && c.stream == stream && c.pending_file == -1 && c.pending_len == 0
+            && c.next_ping == 1 && c.ping_tokens == 2 && c.ping_refill >= 0,
+        None => true,
+    };
 
 /// Queue the exact plaintext and send its Request. Processing the authenticated Grant writes the Data.
-pub fn send(channel: &mut Channel, class: u8, plain: &[u8], used: usize) -> bool
-    uses io;
+pub fn send(deadline: u64, channel: &mut Channel, class: u8, plain: &[u8], used: usize) -> bool
+    uses alloc, fs, net, rand
+    ensures old(channel).stream < 0 || class >= 6 || used == 0 || used > 524288
+            || used > plain.len() || old(channel).pending_len != 0
+        ==> !result && channel == old(channel)
+    ensures result ==> class < 6 && 1 <= used <= 524288 && used <= plain.len()
+        && channel.pending_len == used && channel.pending_class == class;
 
 /// Serve both directions' credit/control traffic until the next authenticated application payload.
-pub fn receive(channel: &mut Channel, out: &mut [u8]) -> Option<Delivery>
-    uses io;
+pub fn receive(deadline: u64, channel: &mut Channel, out: &mut [u8]) -> Option<Delivery>
+    uses alloc, fs, net, rand, time
+    ensures old(channel).stream < 0 ==> result == None && out == old(out)
+    ensures match result {
+        Some(d) => d.class < 6 && 1 <= d.used <= out.len(),
+        None => channel.stream == -1 && channel.pending_len == 0,
+    };
 
 /// End the authenticated reader tenure and drop its local reservations.
 pub fn close(channel: &mut Channel) -> bool
-    uses io;
+    uses fs, net
+    ensures old(channel).stream < 0 ==> result
+    ensures channel.stream == -1 && channel.pending_file < 0 && channel.pending_len == 0
+        && channel.key == [0u8; 32];
 
 /// Closed placeholder for offline replay before opening a peer session.
-pub fn inactive() -> Channel;
+pub fn inactive() -> Channel
+    ensures result.stream == -1 && result.pending_file == -1 && result.pending_len == 0
+        && result.key == [0u8; 32] && result.ping_tokens == 0 && result.next_ping == 1;
+
+// Examples
+const INACTIVE: Channel = Channel {
+    stream: -1,
+    key: [0u8; 32],
+    incoming: [0u8; 32],
+    outgoing: [0u8; 32],
+    maximum: [0u64; 6],
+    next_in: [1u64; 6],
+    next_out: [1u64; 6],
+    granted: [0u64; 6],
+    pending_class: 0,
+    pending_len: 0,
+    pending: [0u8; 2048],
+    pending_file: -1,
+    next_ping: 1,
+    ping_refill: 0,
+    ping_tokens: 0,
+};
+
+example inactive() == INACTIVE;
+example inactive() != Channel {
+    stream: 0,
+    key: [0u8; 32],
+    incoming: [0u8; 32],
+    outgoing: [0u8; 32],
+    maximum: [0u64; 6],
+    next_in: [1u64; 6],
+    next_out: [1u64; 6],
+    granted: [0u64; 6],
+    pending_class: 0,
+    pending_len: 0,
+    pending: [0u8; 2048],
+    pending_file: -1,
+    next_ping: 1,
+    ping_refill: 0,
+    ping_tokens: 0,
+};
+
+example open(1, -1, [1u8; 32], [2u8; 32], [3u8; 32], [4u8; 32], [5u8; 48], [6u8; 48]) == None;
+example open(1, -1, [1u8; 32], [2u8; 32], [3u8; 32], [4u8; 32], [5u8; 48], [6u8; 48]) != Some(INACTIVE);
+example send(1, INACTIVE => INACTIVE, 0, b"x", 1) == false;
+example send(1, INACTIVE => INACTIVE, 6, b"x", 1) != true;
+example receive(1, INACTIVE => INACTIVE, [9] => [9]) == None;
+example receive(1, INACTIVE => INACTIVE, [9] => [9]) != Some(Delivery { class: 0, used: 1 });
+example close(INACTIVE => INACTIVE) == true;
+example close(INACTIVE => INACTIVE) != false;

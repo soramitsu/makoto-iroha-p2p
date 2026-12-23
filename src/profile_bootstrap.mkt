@@ -18,7 +18,9 @@ fn instance(network: &[u8; 32], label: &[u8], n: usize) -> Option<[u8; 32]> {
     hash[31] |= 1;
     Some(hash)
 }
-fn is_observer(roster: &genesis_roster::Roster, key: &[u8; 48]) -> bool {
+fn is_observer(roster: &genesis_roster::Roster, key: &[u8; 48]) -> bool
+    requires roster.count <= 31
+{
     let mut i: usize = 0;
     while i < roster.count
         decreases roster.count - i
@@ -37,7 +39,10 @@ fn is_observer(roster: &genesis_roster::Roster, key: &[u8; 48]) -> bool {
     true
 }
 // All output sizes are calculated and checked together before the caller buffer is touched.
-fn copy(out: &mut [u8], at: usize, src: &[u8], n: usize) -> usize {
+fn copy(out: &mut [u8], at: usize, src: &[u8], n: usize) -> usize
+    requires at + n <= out.len() && n <= src.len()
+    ensures result == at + n
+{
     let mut i: usize = 0;
     while i < n
         decreases n - i
@@ -47,7 +52,10 @@ fn copy(out: &mut [u8], at: usize, src: &[u8], n: usize) -> usize {
     }
     at + n
 }
-fn be(out: &mut [u8], at: usize, n: u32, width: usize) -> usize {
+fn be(out: &mut [u8], at: usize, n: u32, width: usize) -> usize
+    requires width <= 4 && at + width <= out.len()
+    ensures result == at + width
+{
     let mut i: usize = 0;
     while i < width
         decreases width - i
@@ -57,7 +65,10 @@ fn be(out: &mut [u8], at: usize, n: u32, width: usize) -> usize {
     }
     at + width
 }
-fn field(out: &mut [u8], at: usize, src: &[u8], n: usize) -> usize {
+fn field(out: &mut [u8], at: usize, src: &[u8], n: usize) -> usize
+    requires at + 2 + n <= out.len() && n <= src.len() && n <= 65535
+    ensures result == at + 2 + n
+{
     let start = be(&mut out, at, n as u32, 2);
     let after = copy(&mut out, start, &src, n);
     after
@@ -96,7 +107,7 @@ pub fn encode(
             return None;
         }
     };
-    if roster.header_hash != operator.genesis || !is_observer(&roster, &operator.local_key) {
+    if roster.header_hash != operator.genesis || roster.count > 31 || !is_observer(&roster, &operator.local_key) {
         return None;
     }
     let initial = match genesis_consensus::initial(&wire, used) {

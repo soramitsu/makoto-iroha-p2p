@@ -23,7 +23,41 @@ pub struct Session {
     pub transport_binding: [u8; 32],
 }
 /// Check the effective puzzle and minting policy carried by the observer's pinned profile.
-pub fn valid_admission(config: &SessionConfig) -> bool;
+pub fn valid_admission(config: &SessionConfig) -> bool
+    ensures result == (4096 <= config.puzzle_memory <= 131072
+        && 1 <= config.puzzle_time <= 8 && 1 <= config.puzzle_lanes <= 16
+        && 1 <= config.puzzle_difficulty <= 32 && config.search_seconds > 0
+        && 1 <= config.min_ticket_ttl < config.ticket_ttl);
 /// Authenticate the peer over an already negotiated iroha-p2p/1 TLS stream.
-pub fn connect(fd: i64, config: &SessionConfig, out: &mut Session) -> bool
-    uses io;
+pub fn connect(deadline: u64, fd: i64, config: &SessionConfig, out: &mut Session) -> bool
+    uses alloc, net, rand, time
+    ensures config.search_seconds == 0 || config.min_ticket_ttl == 0 || config.min_ticket_ttl >= config.ticket_ttl
+        ==> !result && out == old(out)
+    ensures result ==> config.search_seconds > 0 && 1 <= config.min_ticket_ttl < config.ticket_ttl;
+
+// Examples
+example valid_admission(SessionConfig {
+    network: [0u8; 32], peer: [1u8; 48], local: [2u8; 48], secret: [0u8; 32],
+    local_tail: [0u8; 2048], local_tail_len: 0, expected_caps: [0u8; 2048], expected_caps_len: 0,
+    puzzle_memory: 4096, puzzle_time: 1, puzzle_lanes: 1, puzzle_difficulty: 1,
+    ticket_ttl: 2, min_ticket_ttl: 1, search_seconds: 1,
+}) == true;
+example valid_admission(SessionConfig {
+    network: [0u8; 32], peer: [1u8; 48], local: [2u8; 48], secret: [0u8; 32],
+    local_tail: [0u8; 2048], local_tail_len: 0, expected_caps: [0u8; 2048], expected_caps_len: 0,
+    puzzle_memory: 4096, puzzle_time: 1, puzzle_lanes: 1, puzzle_difficulty: 1,
+    ticket_ttl: 1, min_ticket_ttl: 1, search_seconds: 1,
+}) != true;
+
+const EXPIRED: SessionConfig = SessionConfig {
+    network: [0u8; 32], peer: [1u8; 48], local: [2u8; 48], secret: [0u8; 32],
+    local_tail: [0u8; 2048], local_tail_len: 0, expected_caps: [0u8; 2048], expected_caps_len: 0,
+    puzzle_memory: 4096, puzzle_time: 1, puzzle_lanes: 1, puzzle_difficulty: 1,
+    ticket_ttl: 1, min_ticket_ttl: 1, search_seconds: 1,
+};
+const SENTINEL: Session = Session {
+    key: [1u8; 32], session_binding: [2u8; 32], transport_binding: [3u8; 32],
+};
+
+example connect(1, -1, EXPIRED, SENTINEL => SENTINEL) == false;
+example connect(1, -1, EXPIRED, SENTINEL => SENTINEL) != true;

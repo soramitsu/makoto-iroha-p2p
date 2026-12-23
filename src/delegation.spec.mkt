@@ -8,7 +8,11 @@ pub struct Verified {
 }
 
 /// Encode the client preface with a fresh challenge and the observed TLS peer certificate binding.
-pub fn preface(challenge: &[u8; 32], binding: &[u8; 32]) -> Option<[u8; 70]>;
+pub fn preface(challenge: &[u8; 32], binding: &[u8; 32]) -> Option<[u8; 70]>
+    ensures match result {
+        Some(v) => v[4] == 5 && v[37] == 1,
+        None => true,
+    };
 
 /// Verify the pinned node's canonical certificate and its transport key's proof for this connection.
 pub fn verify(
@@ -18,4 +22,18 @@ pub fn verify(
     node: &[u8; 48],
     challenge: &[u8; 32],
     binding: &[u8; 32],
-) -> Option<Verified>;
+) -> Option<Verified>
+    ensures match result {
+        Some(v) => used == 4525 && used <= data.len(),
+        None => true,
+    };
+
+// Examples
+const EMPTY_PROOF: Verified = Verified {
+    transport: [0u8; 32], mldsa65: [0u8; 1952],
+    certificate_digest: [0u8; 32], delegation_binding: [0u8; 32],
+};
+example preface([0u8; 32], [1u8; 32]) == None;
+example preface([7u8; 32], [1u8; 32]) != Some([0u8; 70]);
+example verify([], 0, [0u8; 32], [1u8; 48], [2u8; 32], [3u8; 32]) == None;
+example verify([], 4525, [0u8; 32], [1u8; 48], [2u8; 32], [3u8; 32]) != Some(EMPTY_PROOF);

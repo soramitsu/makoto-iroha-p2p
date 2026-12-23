@@ -9,12 +9,30 @@ pub struct Header {
 }
 
 /// Complete compact Norito record header including its checksum.
-pub fn encode(header: &Header) -> Option<[u8; 97]>;
+#[contract_model("sha256:2281611c717ad0c54784f6cef6495ca782992bc6f1e0faa3ea9b860023183bb3")]
+pub fn encode(header: &Header) -> Option<[u8; 97]>
+    ensures (result != None) == (header.kind < 5 && header.class < 6
+        && header.sequence > 0 && header.plaintext > 0
+        && (header.kind < 3 || (header.class == 5 && header.plaintext == 1)));
 
 /// Verify the canonical record header and reject unknown kinds or classes.
-pub fn decode(bytes: &[u8; 97]) -> Option<Header>;
+#[contract_model("sha256:9597c5e84d92c757a5c0d5812d4d0a67b44cef1a2ac97e225a55f42f345a0698")]
+pub fn decode(bytes: &[u8; 97]) -> Option<Header>
+    ensures match result {
+        Some(h) => h.kind < 5 && h.class < 6 && h.sequence > 0 && h.plaintext > 0
+        && (h.kind < 3 || (h.class == 5 && h.plaintext == 1)),
+        None => true,
+    };
+
+spec fn same_peer(a: [u8; 48], b: [u8; 48], n: int) -> bool
+    requires 0 <= n <= 48
+    decreases n
+{
+    n == 0 || (same_peer(a, b, n - 1) && a[n - 1] == b[n - 1])
+}
 
 /// Encode the ordered authority tuple shared by the two authenticated BLS peers.
+#[contract_model("sha256:8abe1ad343fcdf377c2db07bc7c8c1b15fd6063bc426011295b6c35b7f4994ab")]
 pub fn authority(
     out: &mut [u8],
     network: &[u8; 32],
@@ -24,7 +42,30 @@ pub fn authority(
     transport: &[u8; 32],
     geometry: &[u8; 32],
     bind_geometry: bool,
-) -> Option<usize>;
+) -> Option<usize>
+    ensures match result {
+        Some(n) => !same_peer(sender, receiver, 48)
+            && n <= out.len() && n == (if bind_geometry { 531 } else { 465 }),
+        None => out == old(out) && (out.len() < (if bind_geometry { 531 } else { 465 })
+            || same_peer(sender, receiver, 48)),
+    };
 
 /// Iroha's marked BLAKE2b-256 commitment to a canonical frame.
-pub fn commitment(data: &[u8], used: usize) -> Option<[u8; 32]>;
+#[contract_model("sha256:68135ae5a51347d569520bd1e14408f211c7ab4ce291a6a0bf6dd279c3345217")]
+pub fn commitment(data: &[u8], used: usize) -> Option<[u8; 32]>
+    ensures used > data.len() ==> result == None;
+
+// Examples
+const UNKNOWN_CLASS: Header = Header {
+    kind: 0, class: 6, binding: [0u8; 32], sequence: 1, plaintext: 1,
+};
+example encode(UNKNOWN_CLASS) == None;
+example encode(UNKNOWN_CLASS) != Some([0u8; 97]);
+example decode([0u8; 97]) == None;
+example decode([0u8; 97]) != Some(UNKNOWN_CLASS);
+example authority([1] => [1], [0u8; 32], [1u8; 48], [2u8; 48], [3u8; 32],
+    [4u8; 32], [5u8; 32], false) == None;
+example authority([1] => [1], [0u8; 32], [1u8; 48], [2u8; 48], [3u8; 32],
+    [4u8; 32], [5u8; 32], true) != Some(531usize);
+example commitment([1], 2) == None;
+example commitment([], 1) != Some([0u8; 32]);

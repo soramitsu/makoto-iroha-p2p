@@ -31,4 +31,36 @@ pub fn encode(
     policies: &Policies,
     local_release: &LocalRelease,
     out: &mut [u8],
-) -> Option<usize>;
+) -> Option<usize>
+    ensures match result {
+        Some(n) => n <= out.len() && 165 + operator.remote.length <= n
+            && n <= 165 + operator.remote.length + 4096 && operator.remote.port != 0,
+        None => out == old(out),
+    };
+
+// A zero port cannot identify the remote observer. Refusal must preserve storage.
+const NO_ENDPOINT: profile_address::Address = profile_address::Address {
+    kind: 0, ip: [0u8; 16], host: [0u8; 253], length: 0, port: 0,
+};
+const NO_PROFILES: profile_identity::Profiles = profile_identity::Profiles { ids: [0u8; 256], count: 0 };
+const OFFLINE: operator_profile::Bootstrap = operator_profile::Bootstrap {
+    local: NO_ENDPOINT, remote: NO_ENDPOINT, local_key: [1u8; 48], remote_key: [2u8; 48],
+    genesis: [0u8; 32], genesis_signer: [0u8; 32], chain: [0u8; 256], chain_len: 0,
+    relay: 0, trust: false, confidential: false, assume_valid: false, verifier: [0u8; 256],
+    verifier_len: 0, sm_preview: false, idle_secs: 300,
+    admission: handshake_config::Admission {
+        memory_kib: 4096, time_cost: 1, lanes: 1, difficulty: 1, max_future_skew_secs: 2,
+        min_ticket_ttl_secs: 1, ticket_ttl_secs: 2, outbound_mint_capacity: 1,
+        inbound_verify_capacity: 1, revocation_store_capacity: 1, revocation_store_ttl_secs: 2,
+    },
+};
+const POLICY: Policies = Policies {
+    nexus_policy: [0u8; 32], confidential_policy: [0u8; 32], profiles: NO_PROFILES,
+    rules_version: 1, sm_enabled: false,
+};
+const LOCAL: LocalRelease = LocalRelease {
+    profiles: NO_PROFILES, confidential_enabled: false, assume_valid: false,
+    sm_enabled: false, sm_preview: false,
+};
+example encode([], 0, [0u8; 32], OFFLINE, POLICY, LOCAL, [9] => [9]) == None;
+example encode([], 0, [0u8; 32], OFFLINE, POLICY, LOCAL, [9] => [9]) != Some(0usize);

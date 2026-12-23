@@ -5,9 +5,15 @@ pub struct Profiles {
     pub ids: [u8; 256],
     pub count: usize,
 }
-pub fn empty_profiles() -> Profiles;
+#[contract_model("sha256:5a75b3c20a6c339aa9bf89ce951e8b2e02ee17c31d65de4b4bfc6fa89bbf97cf")]
+pub fn empty_profiles() -> Profiles
+    ensures result.count == 0 && result.ids == [0u8; 256];
 /// Insert a release identity in byte order. Repeated identities leave the set unchanged.
-pub fn insert(set: &mut Profiles, id: &[u8; 32]) -> bool;
+#[contract_model("sha256:53b9c1853c912290c7efa0af6b3423af775675e3352df5d543a9102fc34af194")]
+pub fn insert(set: &mut Profiles, id: &[u8; 32]) -> bool
+    ensures !result ==> set == old(set)
+    ensures result ==> old(set).count <= set.count <= 8 && set.count <= old(set).count + 1
+    ensures result && set.count == old(set).count ==> set == old(set);
 /// Public capability inputs to Rust's identity_profile_tail. The native node derives
 /// the instance and native configuration from its pinned genesis. The remaining two
 /// digests bind the operator's SORA Nexus policy and the release confidential policy.
@@ -35,4 +41,28 @@ pub fn tail(
     backend: &[u8],
     backend_len: usize,
     out: &mut [u8],
-) -> Option<usize>;
+) -> Option<usize>
+    ensures match result {
+        Some(n) => n <= 2048 && n <= out.len() && 1 <= address.length <= 253
+            && relay <= 2 && address.kind <= 2 && backend_len <= backend.len(),
+        None => out == old(out),
+    };
+
+// Examples
+const EMPTY_SET: Profiles = Profiles { ids: [0u8; 256], count: 0 };
+const ZERO_ID: Profiles = Profiles { ids: [0u8; 256], count: 1 };
+const OVERFULL: Profiles = Profiles { ids: [0u8; 256], count: 9 };
+example empty_profiles() == EMPTY_SET;
+example empty_profiles() != ZERO_ID;
+example insert(EMPTY_SET => ZERO_ID, [0u8; 32]) == true;
+example insert(OVERFULL => OVERFULL, [1u8; 32]) != true;
+
+const HOST: Address = Address { kind: 0, ip: [0u8; 16], host: [0u8; 253], length: 1, port: 1 };
+const CAPS: Caps = Caps {
+    npos: false, instance: [0u8; 32], nexus_policy: [0u8; 32],
+    native_configuration: [0u8; 32], release_policy: [0u8; 32], profiles: EMPTY_SET,
+    confidential_enabled: false, assume_valid: false, rules_version: 1,
+    sm_enabled: false, sm_preview: false,
+};
+example tail(HOST, 3, false, CAPS, [], 0, [9] => [9]) == None;
+example tail(HOST, 0, false, CAPS, [], 1, [9] => [9]) != Some(1usize);

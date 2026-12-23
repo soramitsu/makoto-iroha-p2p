@@ -1,6 +1,6 @@
 // Loopback conformance for the post-identity stream. Rust supplies the peer.
 fn main() -> u8
-    uses io
+    uses env, fs, alloc, net, rand, time
 {
     let mut port_text = [0u8; 5];
     let n = os_arg(1, &mut port_text);
@@ -130,20 +130,26 @@ fn main() -> u8
         123,
         135,
     ];
-    let op = credit_session::open(fd, &key, &s, &t, &net, &a, &b);
+    let now = os_steady_ms();
+    if now < 0 {
+        let ignored = os_net_close(fd);
+        return 3;
+    }
+    let deadline = (now as u64) + 5000;
+    let op = credit_session::open(deadline, fd, &key, &s, &t, &net, &a, &b);
     let mut channel = match op {
         Some(c) => c,
         None => {
-            let ignored = os_close(fd);
+            let ignored = os_net_close(fd);
             return 3;
         }
     };
     let req = b"request";
-    let sent = credit_session::send(&mut channel, 4, &req, req.len());
+    let sent = credit_session::send(deadline, &mut channel, 4, &req, req.len());
     if !sent {
         return 4;
     }
-    let code = receive_and_echo(&mut channel, &mut scratch_bytes(524288));
+    let code = receive_and_echo(deadline, &mut channel, &mut scratch_bytes(524288));
     let closed = credit_session::close(&mut channel);
     if code == 0 && !closed {
         return 8;
@@ -151,10 +157,10 @@ fn main() -> u8
     code
 }
 
-fn receive_and_echo(channel: &mut credit_session::Channel, bytes: &mut [u8]) -> u8
-    uses io
+fn receive_and_echo(deadline: u64, channel: &mut credit_session::Channel, bytes: &mut [u8]) -> u8
+    uses fs, alloc, net, rand, time
 {
-    let read = credit_session::receive(&mut channel, &mut bytes);
+    let read = credit_session::receive(deadline, &mut channel, &mut bytes);
     let item = match read {
         Some(v) => v,
         None => {
@@ -173,11 +179,11 @@ fn receive_and_echo(channel: &mut credit_session::Channel, bytes: &mut [u8]) -> 
         }
         at += 1;
     }
-    let echoed = credit_session::send(&mut channel, 4, &bytes, item.used);
+    let echoed = credit_session::send(deadline, &mut channel, 4, &bytes, item.used);
     if !echoed {
         return 8;
     }
-    let ack = credit_session::receive(&mut channel, &mut bytes);
+    let ack = credit_session::receive(deadline, &mut channel, &mut bytes);
     match ack {
         Some(d) => { if d.class == 4 && d.used == 1 && bytes[0] == 33 { 0 } else { 9 } }
         None => 9,

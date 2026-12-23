@@ -39,8 +39,8 @@ const POOL_ID: [u8; 32] = [
     223,
 ];
 
-fn write_all(fd: i64, bytes: &[u8], used: usize) -> bool
-    uses io
+fn spool_write(fd: i64, bytes: &[u8], used: usize) -> bool
+    uses fs
 {
     if used > bytes.len() {
         return false;
@@ -58,8 +58,8 @@ fn write_all(fd: i64, bytes: &[u8], used: usize) -> bool
     }
     true
 }
-fn read_all(fd: i64, bytes: &mut [u8], used: usize) -> bool
-    uses io
+fn write_all(deadline: u64, fd: i64, bytes: &[u8], used: usize) -> bool
+    uses net
 {
     if used > bytes.len() {
         return false;
@@ -69,7 +69,26 @@ fn read_all(fd: i64, bytes: &mut [u8], used: usize) -> bool
         invariant at <= used
         decreases used - at
     {
-        let n = os_read(fd, &mut bytes, at, used - at);
+        let n = os_send(fd, &bytes, at, used - at, deadline);
+        if n <= 0 || n as usize > used - at {
+            return false;
+        }
+        at += n as usize;
+    }
+    true
+}
+fn read_all(deadline: u64, fd: i64, bytes: &mut [u8], used: usize) -> bool
+    uses net
+{
+    if used > bytes.len() {
+        return false;
+    }
+    let mut at: usize = 0;
+    while at < used
+        invariant at <= used
+        decreases used - at
+    {
+        let n = os_recv(fd, &mut bytes, at, used - at, deadline);
         if n <= 0 || n as usize > used - at {
             return false;
         }
@@ -98,19 +117,20 @@ fn aad(bytes: &[u8; 97]) -> [u8; 132] {
     }
     out
 }
-fn write_record(fd: i64, key: &[u8; 32], header: &Header, plain: &[u8], used: usize) -> bool
-    uses io
+fn write_record(deadline: u64, fd: i64, key: &[u8; 32], header: &Header, plain: &[u8], used: usize) -> bool
+    uses alloc, net, rand
 {
     if used == 0 {
         let mut sealed = [0u8; 16];
-        let ok = seal_and_write(fd, &key, &header, &plain, used, &mut sealed);
+        let ok = seal_and_write(deadline, fd, &key, &header, &plain, used, &mut sealed);
         return ok;
     }
-    let ok = seal_and_write(fd, &key, &header, &plain, used, &mut scratch_bytes(SEALED));
+    let ok = seal_and_write(deadline, fd, &key, &header, &plain, used, &mut scratch_bytes(SEALED));
     ok
 }
 
 fn seal_and_write(
+    deadline: u64,
     fd: i64,
     key: &[u8; 32],
     header: &Header,
@@ -118,7 +138,7 @@ fn seal_and_write(
     used: usize,
     sealed: &mut [u8],
 ) -> bool
-    uses io
+    uses net, rand
 {
     if used > LIMIT
         || used > plain.len()
@@ -150,10 +170,10 @@ fn seal_and_write(
     if size != Some(sealed_len) {
         return false;
     }
-    write_all(fd, &prefix, 4)
-        && write_all(fd, &bytes, 97)
-        && write_all(fd, &nonce, 12)
-        && write_all(fd, &sealed, sealed_len)
+    write_all(deadline, fd, &prefix, 4)
+        && write_all(deadline, fd, &bytes, 97)
+        && write_all(deadline, fd, &nonce, 12)
+        && write_all(deadline, fd, &sealed, sealed_len)
 }
 
 fn local_offer() -> receive_credit::Offer {
@@ -167,7 +187,16 @@ fn local_offer() -> receive_credit::Offer {
 }
 
 // The offer has a big-endian u32 length covering nonce, ciphertext and postfix tag.
-fn offer_prefix(plaintext: usize) -> Option<[u8; 4]> {
+fn offer_prefix(plaintext: usize) -> Option<[u8; 4]>
+    ensures match result {
+        Some(bytes) => plaintext <= 4294967267
+            && bytes[0] == ((plaintext +% 28) >> 24) as u8
+            && bytes[1] == (((plaintext +% 28) >> 16) & 255) as u8
+            && bytes[2] == (((plaintext +% 28) >> 8) & 255) as u8
+            && bytes[3] == ((plaintext +% 28) & 255) as u8,
+        None => plaintext > 4294967267,
+    }
+{
     let geometry = chacha20poly1305::geometry();
     let length = match aead::record_len(&geometry, plaintext, 4294967295) {
         Some(n) => n,
@@ -191,8 +220,8 @@ fn offer_length_prefix_covers_nonce_and_tag() {
     assert overflow == None;
 }
 
-fn write_offer(fd: i64, key: &[u8; 32], ad: &[u8], offer: &[u8; 304]) -> bool
-    uses io
+fn write_offer(deadline: u64, fd: i64, key: &[u8; 32], ad: &[u8], offer: &[u8; 304]) -> bool
+    uses net, rand
 {
     let mut nonce = [0u8; 12];
     let r = getrandom::fill(&mut nonce);
@@ -208,26 +237,26 @@ fn write_offer(fd: i64, key: &[u8; 32], ad: &[u8], offer: &[u8; 304]) -> bool
         }
     };
     n == Some(320usize)
-        && write_all(fd, &prefix, 4)
-        && write_all(fd, &nonce, 12)
-        && write_all(fd, &sealed, 320)
+        && write_all(deadline, fd, &prefix, 4)
+        && write_all(deadline, fd, &nonce, 12)
+        && write_all(deadline, fd, &sealed, 320)
 }
-fn read_offer(fd: i64, key: &[u8; 32], ad: &[u8], offer: &mut [u8; 304]) -> bool
-    uses io
+fn read_offer(deadline: u64, fd: i64, key: &[u8; 32], ad: &[u8], offer: &mut [u8; 304]) -> bool
+    uses net
 {
     let mut prefix = [0u8; 4];
-    let read = read_all(fd, &mut prefix, 4);
+    let read = read_all(deadline, fd, &mut prefix, 4);
     let expected = offer_prefix(offer.len());
     if !read || expected != Some(prefix) {
         return false;
     }
     let mut nonce = [0u8; 12];
     let mut sealed = [0u8; 320];
-    let read = read_all(fd, &mut nonce, 12);
+    let read = read_all(deadline, fd, &mut nonce, 12);
     if !read {
         return false;
     }
-    let read = read_all(fd, &mut sealed, 320);
+    let read = read_all(deadline, fd, &mut sealed, 320);
     if !read {
         return false;
     }
@@ -236,6 +265,7 @@ fn read_offer(fd: i64, key: &[u8; 32], ad: &[u8], offer: &mut [u8; 304]) -> bool
 }
 
 pub fn open(
+    deadline: u64,
     stream: i64,
     key: &[u8; 32],
     session_binding: &[u8; 32],
@@ -244,6 +274,9 @@ pub fn open(
     local_bls: &[u8; 48],
     remote_bls: &[u8; 48],
 ) -> Option<Channel> {
+    if stream < 0 {
+        return None;
+    }
     let offer = local_offer();
     let bytes = match receive_credit::encode(&offer) {
         Some(v) => v,
@@ -268,7 +301,7 @@ pub fn open(
         &own,
         false,
     );
-    if n != Some(465usize) || !write_offer(stream, &key, &ad, &bytes) {
+    if n != Some(465usize) || !write_offer(deadline, stream, &key, &ad, &bytes) {
         return None;
     }
     let n = credit_record::authority(
@@ -285,7 +318,7 @@ pub fn open(
         return None;
     }
     let mut peer_bytes = [0u8; 304];
-    let ok = read_offer(stream, &key, &ad, &mut peer_bytes);
+    let ok = read_offer(deadline, stream, &key, &ad, &mut peer_bytes);
     if !ok {
         return None;
     }
@@ -383,11 +416,11 @@ pub fn close(channel: &mut Channel) -> bool {
     if fd < 0 {
         return true;
     }
-    let result_code = os_close(fd);
+    let result_code = os_net_close(fd);
     result_code == 0
 }
 
-pub fn send(channel: &mut Channel, class: u8, plain: &[u8], used: usize) -> bool {
+pub fn send(deadline: u64, channel: &mut Channel, class: u8, plain: &[u8], used: usize) -> bool {
     if channel.stream < 0
         || class >= 6
         || used == 0
@@ -405,14 +438,14 @@ pub fn send(channel: &mut Channel, class: u8, plain: &[u8], used: usize) -> bool
         plaintext: used as u64,
     };
     let empty = [0u8; 1];
-    if !write_record(channel.stream, &channel.key, &header, &empty, 0) {
+    if !write_record(deadline, channel.stream, &channel.key, &header, &empty, 0) {
         let ignored = close(&mut channel);
         return false;
     }
     if used > channel.pending.len() {
         let file = os_tempfile();
         channel.pending_file = file;
-        if file < 0 || !write_all(file, &plain, used) {
+        if file < 0 || !spool_write(file, &plain, used) {
             let closed = close(&mut channel);
             return false;
         }
@@ -431,7 +464,11 @@ pub fn send(channel: &mut Channel, class: u8, plain: &[u8], used: usize) -> bool
     true
 }
 
-fn accepts(channel: &Channel, h: &Header) -> bool {
+fn accepts(channel: &Channel, h: &Header) -> bool
+    requires h.class < 6
+    ensures result && h.kind == 2 ==> h.sequence == channel.next_in[h.class as usize] && h.sequence < u64::MAX
+    ensures result && h.kind == 3 ==> channel.next_ping < u64::MAX
+{
     let i = h.class as usize;
     if h.kind == 1 {
         return h.binding == channel.outgoing
@@ -455,8 +492,8 @@ fn accepts(channel: &Channel, h: &Header) -> bool {
     if h.kind == 0 { channel.granted[i] == 0 } else { channel.granted[i] == h.plaintext }
 }
 
-fn send_spool(channel: &Channel, header: &Header, plain: &mut [u8]) -> bool
-    uses io
+fn send_spool(deadline: u64, channel: &Channel, header: &Header, plain: &mut [u8]) -> bool
+    uses alloc, fs, net, rand
 {
     let used = channel.pending_len;
     if used > plain.len() {
@@ -473,11 +510,13 @@ fn send_spool(channel: &Channel, header: &Header, plain: &mut [u8]) -> bool
         }
         at += n as usize;
     }
-    write_record(channel.stream, &channel.key, &header, &plain, used)
+    write_record(deadline, channel.stream, &channel.key, &header, &plain, used)
 }
 
-fn on_control(channel: &mut Channel, h: &Header) -> bool
-    uses io
+fn on_control(deadline: u64, channel: &mut Channel, h: &Header) -> bool
+    uses alloc, fs, net, rand, time
+    requires h.class < 6
+    requires h.kind == 3 ==> channel.next_ping < u64::MAX
 {
     let i = h.class as usize;
     let empty = [0u8; 1];
@@ -494,7 +533,7 @@ fn on_control(channel: &mut Channel, h: &Header) -> bool
         }
         reply.kind = 2;
         if channel.pending_file >= 0 {
-            let sent = send_spool(&channel, &reply, &mut scratch_bytes(LIMIT));
+            let sent = send_spool(deadline, &channel, &reply, &mut scratch_bytes(LIMIT));
             if !sent {
                 return false;
             }
@@ -505,6 +544,7 @@ fn on_control(channel: &mut Channel, h: &Header) -> bool
             }
         } else {
             if !write_record(
+                deadline,
                 channel.stream,
                 &channel.key,
                 &reply,
@@ -522,7 +562,7 @@ fn on_control(channel: &mut Channel, h: &Header) -> bool
         // Rust's local default idle timeout is five minutes; remote pings
         // consume two burst tokens and replenish one per half-idle period.
         let now = os_steady_ms();
-        if now < channel.ping_refill {
+        if channel.ping_refill < 0 || now < channel.ping_refill || channel.ping_tokens > 2 {
             return false;
         }
         let periods = (now - channel.ping_refill) / 150000;
@@ -530,8 +570,13 @@ fn on_control(channel: &mut Channel, h: &Header) -> bool
             let missing = 2 - channel.ping_tokens;
             let refill = if periods > missing as i64 { missing } else { periods as u8 };
             if refill > 0 {
+                // Refill by whole periods only. Any unused fraction carries over.
+                let elapsed = refill as i64 * 150000;
+                if elapsed > now - channel.ping_refill {
+                    return false;
+                }
                 channel.ping_tokens += refill;
-                channel.ping_refill += refill as i64 * 150000;
+                channel.ping_refill += elapsed;
             }
         }
         if channel.ping_tokens == 0 {
@@ -546,10 +591,11 @@ fn on_control(channel: &mut Channel, h: &Header) -> bool
     } else {
         channel.granted[i] = h.plaintext;
     }
-    write_record(channel.stream, &channel.key, &reply, &empty, 0)
+    write_record(deadline, channel.stream, &channel.key, &reply, &empty, 0)
 }
 
 fn open_record(
+    deadline: u64,
     fd: i64,
     key: &[u8; 32],
     ad: &[u8; 132],
@@ -557,7 +603,7 @@ fn open_record(
     sealed: &mut [u8],
     out: &mut [u8],
 ) -> bool
-    uses io
+    uses net
 {
     if used > LIMIT || used > out.len() {
         return false;
@@ -570,11 +616,11 @@ fn open_record(
         }
     };
     let mut nonce = [0u8; 12];
-    let read = read_all(fd, &mut nonce, 12);
+    let read = read_all(deadline, fd, &mut nonce, 12);
     if !read {
         return false;
     }
-    let read = read_all(fd, &mut sealed, sealed_len);
+    let read = read_all(deadline, fd, &mut sealed, sealed_len);
     if !read {
         return false;
     }
@@ -582,16 +628,20 @@ fn open_record(
     n == Some(used)
 }
 
-fn next_record(channel: &mut Channel, out: &mut [u8]) -> Option<Delivery>
-    uses io
+fn next_record(deadline: u64, channel: &mut Channel, out: &mut [u8]) -> Option<Delivery>
+    uses alloc, fs, net, rand, time
+    ensures match result {
+        Some(d) => d.class < 6 && d.used <= out.len(),
+        None => true,
+    }
 {
     let mut prefix = [0u8; 4];
-    let read = read_all(channel.stream, &mut prefix, 4);
+    let read = read_all(deadline, channel.stream, &mut prefix, 4);
     if !read || prefix != [0u8, 0, 0, 97] {
         return None;
     }
     let mut bytes = [0u8; 97];
-    let read = read_all(channel.stream, &mut bytes, 97);
+    let read = read_all(deadline, channel.stream, &mut bytes, 97);
     if !read {
         return None;
     }
@@ -611,12 +661,13 @@ fn next_record(channel: &mut Channel, out: &mut [u8]) -> Option<Delivery>
     let ad = aad(&bytes);
     if used == 0 {
         let mut tag = [0u8; 16];
-        let valid = open_record(channel.stream, &channel.key, &ad, used, &mut tag, &mut out);
+        let valid = open_record(deadline, channel.stream, &channel.key, &ad, used, &mut tag, &mut out);
         if !valid {
             return None;
         }
     } else {
         let valid = open_record(
+            deadline,
             channel.stream,
             &channel.key,
             &ad,
@@ -634,11 +685,15 @@ fn next_record(channel: &mut Channel, out: &mut [u8]) -> Option<Delivery>
         channel.next_in[i] += 1;
         return Some(Delivery { class: h.class, used: used });
     }
-    let ok = on_control(&mut channel, &h);
+    let ok = on_control(deadline, &mut channel, &h);
     if ok { Some(Delivery { class: h.class, used: 0 }) } else { None }
 }
 
-pub fn receive(channel: &mut Channel, out: &mut [u8]) -> Option<Delivery> {
+pub fn receive(deadline: u64, channel: &mut Channel, out: &mut [u8]) -> Option<Delivery> {
+    if channel.stream < 0 {
+        let ignored = close(&mut channel);
+        return None;
+    }
     // At most six outstanding inbound requests and one outgoing request.
     // A control-only flood must not hold the application indefinitely.
     let mut controls: usize = 0;
@@ -646,7 +701,7 @@ pub fn receive(channel: &mut Channel, out: &mut [u8]) -> Option<Delivery> {
         invariant controls <= 128
         decreases 128 - controls
     {
-        let record = next_record(&mut channel, &mut out);
+        let record = next_record(deadline, &mut channel, &mut out);
         match record {
             Some(d) => {
                 if d.used > 0 {

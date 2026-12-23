@@ -4,7 +4,10 @@ use payload::Layout;
 pub fn empty_profiles() -> Profiles {
     Profiles { ids: [0u8; 256], count: 0 }
 }
-fn cmp(ids: &[u8; 256], row: usize, id: &[u8; 32]) -> i32 {
+fn cmp(ids: &[u8; 256], row: usize, id: &[u8; 32]) -> i32
+    requires row < 8
+    ensures -1 <= result <= 1
+{
     let mut j: usize = 0;
     while j < 32
         decreases 32 - j
@@ -20,16 +23,20 @@ fn cmp(ids: &[u8; 256], row: usize, id: &[u8; 32]) -> i32 {
     }
     0
 }
-fn canonical(set: &Profiles) -> bool {
+fn canonical(set: &Profiles) -> bool
+    ensures result ==> set.count <= 8
+{
     if set.count > 8 {
         return false;
     }
     let mut i: usize = 1;
     while i < set.count
+        invariant 1 <= i
         decreases set.count - i
     {
         let mut j: usize = 0;
         while j < 32 && set.ids[(i - 1) * 32 + j] == set.ids[i * 32 + j]
+            invariant j <= 32
             decreases 32 - j
         {
             j += 1;
@@ -56,6 +63,7 @@ pub fn insert(set: &mut Profiles, id: &[u8; 32]) -> bool {
     }
     let mut pos: usize = 0;
     while pos < set.count && cmp(&set.ids, pos, &id) < 0
+        invariant pos <= set.count
         decreases set.count - pos
     {
         pos += 1;
@@ -68,6 +76,8 @@ pub fn insert(set: &mut Profiles, id: &[u8; 32]) -> bool {
     }
     let mut j = set.count * 32;
     while j > pos * 32
+        invariant pos * 32 <= j <= 224
+        invariant set.count == old(set).count
         decreases j - pos * 32
     {
         j -= 1;
@@ -75,6 +85,7 @@ pub fn insert(set: &mut Profiles, id: &[u8; 32]) -> bool {
     }
     j = 0;
     while j < 32
+        invariant set.count == old(set).count
         decreases 32 - j
     {
         set.ids[pos * 32 + j] = id[j];
@@ -100,7 +111,9 @@ fn optional_hash(w: &mut Writer, b: &mut [u8], id: &[u8; 32]) {
     encoder::write_array(&mut w, &mut b, &id);
     encoder::finish_field(&mut w, &mut b, mark);
 }
-fn prefix(w: &mut Writer, b: &mut [u8], data: &[u8], n: usize) {
+fn prefix(w: &mut Writer, b: &mut [u8], data: &[u8], n: usize)
+    requires n <= data.len()
+{
     encoder::write_length(&mut w, &mut b, n as u64);
     let mut i: usize = 0;
     while i < n
@@ -110,7 +123,9 @@ fn prefix(w: &mut Writer, b: &mut [u8], data: &[u8], n: usize) {
         i += 1;
     }
 }
-fn socket(w: &mut Writer, b: &mut [u8], a: &Address) {
+fn socket(w: &mut Writer, b: &mut [u8], a: &Address)
+    requires a.length <= 253
+{
     let outer = encoder::begin_field(&mut w, &mut b);
     encoder::write_tag(&mut w, &mut b, a.kind as u32);
     let variant = encoder::begin_field(&mut w, &mut b);
@@ -171,7 +186,9 @@ fn consensus(w: &mut Writer, b: &mut [u8], c: &Caps) {
     encoder::finish_field(&mut w, &mut b, opt);
     encoder::finish_field(&mut w, &mut b, outer);
 }
-fn confidential(w: &mut Writer, b: &mut [u8], c: &Caps, backend: &[u8], n: usize) {
+fn confidential(w: &mut Writer, b: &mut [u8], c: &Caps, backend: &[u8], n: usize)
+    requires n <= backend.len()
+{
     let outer = encoder::begin_field(&mut w, &mut b);
     optional_word(&mut w, &mut b, 1, if c.confidential_enabled { 1u64 } else { 0u64 });
     optional_word(&mut w, &mut b, 1, if c.assume_valid { 1u64 } else { 0u64 });

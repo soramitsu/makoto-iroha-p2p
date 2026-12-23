@@ -22,7 +22,7 @@ def build(root, p2p, deps, kamotsu):
     shutil.copy(HERE/"driver.mkt", root/"src/main.mkt")
     libs = ["iroha_p2p", "iroha_config_base", "norito"]
     dependencies = "".join(f"{lib}={{path={json.dumps(os.path.relpath(PACKAGE.parent/lib, root))}}}\n" for lib in libs)
-    (root/"Kamotsu.toml").write_text('[package]\nname="public_profile"\nversion="0.1.0"\nedition="2027"\n[toolchain]\nmakoto="0.1.0"\n[capabilities]\nio=true\n[dependencies]\n' + dependencies)
+    (root/"Kamotsu.toml").write_text('[package]\nname="public_profile"\nversion="0.1.0"\nedition="2027"\n[toolchain]\nmakoto = "0.2.0"\nproof_profile = "makoto-linear/4"\n[capabilities]\nenv = true\nfs = true\nio = true\nnet = true\nrand = true\ntime = true\n[dependencies]\n' + dependencies)
     subprocess.run([kamotsu,"--package",root,"build"], check=True)
     return rust,root/"target/debug/public_profile"
 
